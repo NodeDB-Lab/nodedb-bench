@@ -1,0 +1,18 @@
+[runner]
+samples = 10
+timeout = "120s"
+bootstrap_iterations = 500
+confidence_level = 0.95
+
+[allocator]
+track = false
+
+[output]
+format = "human"
+directory = "target/fluxbench"
+save_baseline = true
+
+[ci]
+regression_threshold = 15.0
+github_annotations = true
+fail_on_critical = true

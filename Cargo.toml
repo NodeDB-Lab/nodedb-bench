@@ -1,0 +1,25 @@
+[package]
+name = "nodedb-bench"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+publish = false
+description = "Performance benchmarks for NodeDB against itself and competing databases"
+
+[dependencies]
+nodedb = "0.1"
+nodedb-lite = "0.1"
+nodedb-types = "0.1"
+fluxbench = "0.1"
+redis = { version = "1.1", features = ["tokio-comp"] }
+tokio = { version = "1", features = ["rt", "macros"] }
+tempfile = "3"
+serde_json = "1"
+
+[[bench]]
+name = "kv"
+harness = false
+
+[lib]
+name = "nodedb_bench"
+path = "src/lib.rs"
