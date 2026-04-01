@@ -1,7 +1,7 @@
 #![allow(dead_code, unsafe_code)]
-//! KV engine benchmarks: Origin vs Lite vs Redis.
+//! KV engine benchmarks: Origin vs Lite vs SQLite vs Redis.
 //!
-//! Engine-level: Origin KvEngine (hash table) vs Lite KV (CRDT + redb).
+//! Engine-level: Origin KvEngine (hash table) vs Lite KV (CRDT + redb) vs SQLite.
 //! Wire-level: NodeDB RESP (:6381) vs Redis (:6379).
 //! Document baseline: Origin Document (redb B-Tree) for context.
 //!
@@ -96,10 +96,41 @@ impl OriginDoc {
     }
 }
 
+struct Sqlite {
+    conn: rusqlite::Connection,
+    keys: Vec<Vec<u8>>,
+    i: usize,
+}
+
+impl Sqlite {
+    fn new() -> Self {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL;\
+             PRAGMA synchronous=NORMAL;\
+             CREATE TABLE kv (key BLOB PRIMARY KEY, val BLOB NOT NULL);",
+        )
+        .unwrap();
+        let keys: Vec<Vec<u8>> = (0..10_000u32).map(|i| i.to_be_bytes().to_vec()).collect();
+        {
+            let tx = conn.unchecked_transaction().unwrap();
+            let mut stmt = conn
+                .prepare_cached("INSERT OR REPLACE INTO kv(key,val) VALUES(?1,?2)")
+                .unwrap();
+            for key in &keys {
+                stmt.execute(rusqlite::params![key, &[0u8; 64]]).unwrap();
+            }
+            tx.commit().unwrap();
+        }
+        Self { conn, keys, i: 0 }
+    }
+}
+
 thread_local! {
     static ORIGIN_KV: RefCell<OriginKv> = RefCell::new(OriginKv::new());
     static LITE_KV: RefCell<LiteKv> = RefCell::new(LiteKv::new());
     static ORIGIN_DOC: RefCell<OriginDoc> = RefCell::new(OriginDoc::new());
+    static SQLITE_KV: RefCell<Sqlite> = RefCell::new(Sqlite::new());
     static WIRE_NDB: RefCell<Option<redis::Connection>> = const { RefCell::new(None) };
     static WIRE_REDIS: RefCell<Option<redis::Connection>> = const { RefCell::new(None) };
 }
@@ -167,8 +198,27 @@ fn origin_doc_get(b: &mut Bencher) {
     });
 }
 
+#[flux::bench(group = "engine_get", severity = "critical")]
+fn sqlite_kv_get(b: &mut Bencher) {
+    SQLITE_KV.with(|cell| {
+        let s = cell.borrow();
+        let mut stmt = s
+            .conn
+            .prepare_cached("SELECT val FROM kv WHERE key=?1")
+            .unwrap();
+        static mut I: usize = 0;
+        b.iter(|| {
+            let key = &s.keys[unsafe { I } % 10_000];
+            let r: rusqlite::Result<Vec<u8>> =
+                stmt.query_row(rusqlite::params![key], |row| row.get(0));
+            let _ = black_box(r);
+            unsafe { I += 1 };
+        });
+    });
+}
+
 // ===========================================================================
-// Engine SET: Origin KV vs Lite KV vs Origin Document
+// Engine SET: Origin KV vs Lite KV vs Origin Document vs SQLite
 // ===========================================================================
 
 #[flux::bench(group = "engine_set", severity = "critical")]
@@ -211,8 +261,26 @@ fn origin_doc_set(b: &mut Bencher) {
     });
 }
 
+#[flux::bench(group = "engine_set", severity = "critical")]
+fn sqlite_kv_set(b: &mut Bencher) {
+    SQLITE_KV.with(|cell| {
+        let s = cell.borrow();
+        let value = [0u8; 64];
+        let mut stmt = s
+            .conn
+            .prepare_cached("INSERT OR REPLACE INTO kv(key,val) VALUES(?1,?2)")
+            .unwrap();
+        static mut I: usize = 0;
+        b.iter(|| {
+            let key = &s.keys[unsafe { I } % 10_000];
+            let _ = stmt.execute(rusqlite::params![key, &value]);
+            unsafe { I += 1 };
+        });
+    });
+}
+
 // ===========================================================================
-// Engine DELETE: Origin KV vs Lite KV vs Origin Document
+// Engine DELETE: Origin KV vs Lite KV vs Origin Document vs SQLite
 // ===========================================================================
 
 #[flux::bench(group = "engine_delete", severity = "critical")]
@@ -254,6 +322,29 @@ fn lite_kv_delete(b: &mut Bencher) {
             let _ = s.db.kv_delete("b", key);
             let _ = s.db.kv_put("b", key, &value);
             s.i += 1;
+        });
+    });
+}
+
+#[flux::bench(group = "engine_delete", severity = "critical")]
+fn sqlite_kv_delete(b: &mut Bencher) {
+    SQLITE_KV.with(|cell| {
+        let s = cell.borrow();
+        let value = [0u8; 64];
+        let mut del = s
+            .conn
+            .prepare_cached("DELETE FROM kv WHERE key=?1")
+            .unwrap();
+        let mut ins = s
+            .conn
+            .prepare_cached("INSERT OR REPLACE INTO kv(key,val) VALUES(?1,?2)")
+            .unwrap();
+        static mut I: usize = 0;
+        b.iter(|| {
+            let key = &s.keys[unsafe { I } % 10_000];
+            let _ = del.execute(rusqlite::params![key]);
+            let _ = ins.execute(rusqlite::params![key, &value]);
+            unsafe { I += 1 };
         });
     });
 }
@@ -408,6 +499,12 @@ struct OriginFasterThanLiteGet;
 #[flux::verify(expr = "origin_kv_set < lite_kv_set", severity = "critical")]
 struct OriginFasterThanLiteSet;
 
+#[flux::verify(expr = "origin_kv_get < sqlite_kv_get", severity = "critical")]
+struct OriginFasterThanSqliteGet;
+
+#[flux::verify(expr = "lite_kv_get < sqlite_kv_get", severity = "critical")]
+struct LiteFasterThanSqliteGet;
+
 // ===========================================================================
 // Synthetic speedup metrics
 // ===========================================================================
@@ -441,6 +538,34 @@ struct GetOriginVsLite;
 struct SetOriginVsLite;
 
 #[flux::synthetic(
+    id = "get_origin_vs_sqlite",
+    formula = "sqlite_kv_get / origin_kv_get",
+    unit = "x"
+)]
+struct GetOriginVsSqlite;
+
+#[flux::synthetic(
+    id = "get_lite_vs_sqlite",
+    formula = "sqlite_kv_get / lite_kv_get",
+    unit = "x"
+)]
+struct GetLiteVsSqlite;
+
+#[flux::synthetic(
+    id = "set_origin_vs_sqlite",
+    formula = "sqlite_kv_set / origin_kv_set",
+    unit = "x"
+)]
+struct SetOriginVsSqlite;
+
+#[flux::synthetic(
+    id = "set_lite_vs_sqlite",
+    formula = "sqlite_kv_set / lite_kv_set",
+    unit = "x"
+)]
+struct SetLiteVsSqlite;
+
+#[flux::synthetic(
     id = "wire_get_vs_redis",
     formula = "wire_redis_get / wire_nodedb_get",
     unit = "x"
@@ -466,50 +591,7 @@ struct WireDelVsRedis;
 // ===========================================================================
 
 fn main() {
-    let data_dir = tempfile::tempdir().expect("tempdir");
+    let _server = nodedb_bench::server::ManagedServer::spawn_resp(6381);
 
-    // Find the nodedb binary.
-    let bin = std::env::var("NODEDB_BIN").unwrap_or_else(|_| {
-        // Common locations when built from the nodedb workspace.
-        for p in ["../nodedb/target/release/nodedb", "target/release/nodedb"] {
-            if std::path::Path::new(p).exists() {
-                return p.to_string();
-            }
-        }
-        "nodedb".to_string()
-    });
-
-    eprintln!("Spawning NodeDB: {bin}");
-    let mut server_proc = std::process::Command::new(&bin)
-        .env("NODEDB_DATA_DIR", data_dir.path())
-        .env("NODEDB_RESP_LISTEN", "127.0.0.1:6381")
-        .env("RUST_LOG", "warn")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .ok();
-
-    if server_proc.is_some() {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        loop {
-            if std::time::Instant::now() > deadline {
-                eprintln!("WARNING: NodeDB not ready in 10s");
-                break;
-            }
-            if std::net::TcpStream::connect("127.0.0.1:6381").is_ok() {
-                eprintln!("NodeDB RESP ready on :6381");
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-    }
-
-    let result = fluxbench::run();
-
-    if let Some(ref mut p) = server_proc {
-        let _ = p.kill();
-        let _ = p.wait();
-    }
-
-    result.unwrap();
+    fluxbench::run().unwrap();
 }
