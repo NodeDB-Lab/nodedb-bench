@@ -7,7 +7,7 @@
 //! `thread_local!`+`RefCell` — never recreated per iteration.
 
 use tokio::runtime::Runtime;
-use tokio_postgres::{Client, NoTls};
+use tokio_postgres::{Client, NoTls, SimpleQueryMessage};
 
 use crate::server::BENCH_PASSWORD;
 
@@ -89,6 +89,34 @@ impl GraphFixture {
         ));
     }
 
+    /// Assign a label to a graph node using the confirmed `GRAPH LABEL` syntax.
+    ///
+    /// Labels are node-level/global in the graph index — there is NO collection
+    /// clause. Both node id and label are single-quoted. Calling this multiple
+    /// times for the same node accumulates labels.
+    pub fn label(&self, node: &str, label: &str) {
+        self.exec(&format!("GRAPH LABEL '{node}' AS '{label}'"));
+    }
+
+    /// Run a MATCH query via `simple_query` and return the number of result
+    /// rows (client-side row count).
+    ///
+    /// NodeDB MATCH has no server-side aggregation (no `count(*)`/`GROUP BY`),
+    /// so LSQB-style "count the matches" outputs are computed by counting the
+    /// `Row(_)` entries the server streams back over pgwire.
+    ///
+    /// Panics with a clear message on error (mirrors [`exec`]).
+    pub fn query_count(&self, sql: &str) -> usize {
+        let messages = self
+            .rt
+            .block_on(self.client.simple_query(sql))
+            .unwrap_or_else(|e| panic!("graph query_count failed\n  sql: {sql}\n  err: {e}"));
+        messages
+            .iter()
+            .filter(|m| matches!(m, SimpleQueryMessage::Row(_)))
+            .count()
+    }
+
     /// Load a directed ring of `n` nodes: 0→1→2→…→(n-1)→0.
     ///
     /// A ring is strongly connected with uniform out-degree 1 and well-defined
@@ -147,18 +175,21 @@ impl GraphFixture {
 // ---------------------------------------------------------------------------
 
 /// 64-bit LCG with Knuth multiplier. Period 2^64.
-struct Lcg64 {
+///
+/// `pub(crate)` so other generators (e.g. `snb.rs`) can reuse it rather than
+/// duplicating the RNG.
+pub(crate) struct Lcg64 {
     state: u64,
 }
 
 impl Lcg64 {
-    fn new(seed: u64) -> Self {
+    pub(crate) fn new(seed: u64) -> Self {
         Self {
             state: seed.wrapping_add(1),
         }
     }
 
-    fn next(&mut self) -> u64 {
+    pub(crate) fn next(&mut self) -> u64 {
         // LCG: Xn+1 = a*Xn + c (mod 2^64)
         // Multiplier from Knuth TAOCP vol 2.
         self.state = self
@@ -169,7 +200,7 @@ impl Lcg64 {
     }
 
     /// Return a value in `[0, n)`.
-    fn next_below(&mut self, n: u64) -> u64 {
+    pub(crate) fn next_below(&mut self, n: u64) -> u64 {
         self.next() % n
     }
 

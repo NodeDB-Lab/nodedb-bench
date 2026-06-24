@@ -117,6 +117,11 @@ name = "graph_graphalytics"
 path = "benches/graph/graphalytics.rs"
 harness = false
 
+[[bench]]
+name = "graph_lsqb"
+path = "benches/graph/lsqb.rs"
+harness = false
+
 [lib]
 name = "nodedb_bench"
 path = "src/lib.rs"

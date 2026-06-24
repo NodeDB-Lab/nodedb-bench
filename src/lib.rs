@@ -10,3 +10,5 @@ pub mod datagen;
 pub mod server;
 
 pub mod graph;
+
+pub mod snb;
