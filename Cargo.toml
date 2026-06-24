@@ -7,17 +7,31 @@ publish = false
 description = "Performance benchmarks for NodeDB against itself and competing databases"
 
 [dependencies]
-nodedb = "0.0.0-beta.1"
-nodedb-lite = "0.0.0-beta.1"
-nodedb-types = "0.0.0-beta.1"
-nodedb-client = "0.0.0-beta.1"
+nodedb = "0.3"
+nodedb-lite = { version = "0.1", optional = true }
+nodedb-types = "0.3"
+nodedb-query = "0.3"
+nodedb-client = "0.3"
+nodedb-array = "0.3"
+nodedb-vector = "0.3"
 fluxbench = "0.1"
 rand = "0.9"
 redis = { version = "1.1", features = ["tokio-comp"] }
 rusqlite = { version = "0.36", features = ["bundled"] }
 tokio = { version = "1", features = ["rt", "macros"] }
+tokio-postgres = { version = "0.7", features = ["runtime"] }
 tempfile = "3"
 serde_json = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[features]
+# `lite` pulls the embedded nodedb-lite engine. It is gated because nodedb-lite
+# tracks its own repo's API and may lag the local workspace; benches that don't
+# use it (e.g. the Origin wire graph benches) build without it. Lite benches
+# declare `required-features = ["lite"]` and are skipped unless this is enabled.
+default = []
+lite = ["dep:nodedb-lite"]
 
 # ── Micro benchmarks ──
 
@@ -25,15 +39,45 @@ serde_json = "1"
 name = "micro_kv"
 path = "benches/micro/kv.rs"
 harness = false
+required-features = ["lite"]
 
 [[bench]]
 name = "micro_document"
 path = "benches/micro/document.rs"
 harness = false
+required-features = ["lite"]
 
 [[bench]]
 name = "micro_batch"
 path = "benches/micro/batch.rs"
+harness = false
+required-features = ["lite"]
+
+[[bench]]
+name = "micro_field_index"
+path = "benches/micro/field_index.rs"
+harness = false
+
+[[bench]]
+name = "micro_lite_vector"
+path = "benches/micro/lite_vector.rs"
+harness = false
+required-features = ["lite"]
+
+[[bench]]
+name = "micro_distance"
+path = "benches/micro/distance.rs"
+harness = false
+
+[[bench]]
+name = "micro_lite_graph"
+path = "benches/micro/lite_graph.rs"
+harness = false
+required-features = ["lite"]
+
+[[bench]]
+name = "micro_shape_eval"
+path = "benches/micro/shape_eval.rs"
 harness = false
 
 # ── Workload benchmarks ──
@@ -42,6 +86,7 @@ harness = false
 name = "workload_ycsb"
 path = "benches/workload/ycsb.rs"
 harness = false
+required-features = ["lite"]
 
 [[bench]]
 name = "workload_catalog"
@@ -53,6 +98,33 @@ name = "workload_ingest"
 path = "benches/workload/ingest.rs"
 harness = false
 
+[[bench]]
+name = "workload_lite_cold_start"
+path = "benches/workload/lite_cold_start.rs"
+harness = false
+required-features = ["lite"]
+
+[[bench]]
+name = "workload_array_genomics"
+path = "benches/workload/array_genomics.rs"
+harness = false
+required-features = ["lite"]
+
+# ── Graph benchmarks ──
+
+[[bench]]
+name = "graph_graphalytics"
+path = "benches/graph/graphalytics.rs"
+harness = false
+
 [lib]
 name = "nodedb_bench"
 path = "src/lib.rs"
+
+# zerompk is patched here (and not only in .cargo/config.toml) because git
+# patches in config.toml are not consistently honored by cargo's resolver
+# for transitive deps — `[patch.crates-io]` in Cargo.toml is what actually
+# applies. Same git rev as the nodedb workspace pins.
+[patch.crates-io]
+zerompk = { git = "https://github.com/farhan-syah/zerompk", rev = "1dd71a0de6b6c99f2c2dbbc69106bb87b1e2cdcb" }
+zerompk_derive = { git = "https://github.com/farhan-syah/zerompk", rev = "1dd71a0de6b6c99f2c2dbbc69106bb87b1e2cdcb" }

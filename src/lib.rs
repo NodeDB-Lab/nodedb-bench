@@ -8,3 +8,5 @@ pub mod zipfian;
 pub mod datagen;
 
 pub mod server;
+
+pub mod graph;
