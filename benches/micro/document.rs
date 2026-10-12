@@ -11,7 +11,16 @@ use std::hint::black_box;
 
 use fluxbench::flux;
 use fluxbench::prelude::*;
+use nodedb::engine::document::store::StorageKey;
 use nodedb_client::NodeDb;
+
+const DATABASE_ID: u64 = 0;
+const TENANT_ID: u64 = 1;
+
+/// Storage key for the document at `index`. Surrogates start at 1.
+fn storage_key_for(index: usize) -> StorageKey {
+    StorageKey::for_surrogate(nodedb_types::Surrogate::new(index as u32 + 1))
+}
 
 // ===========================================================================
 // Persistent state (survives across fluxbench iterations)
@@ -20,7 +29,7 @@ use nodedb_client::NodeDb;
 struct OriginDocState {
     sparse: nodedb::engine::sparse::btree::SparseEngine,
     doc_engine: OriginDocEngine,
-    ids: Vec<String>,
+    ids: Vec<StorageKey>,
     _dir: tempfile::TempDir,
     i: usize,
 }
@@ -29,14 +38,18 @@ struct OriginDocState {
 /// We initialise it once per thread and keep it alive.
 struct OriginDocEngine {
     sparse_ptr: *const nodedb::engine::sparse::btree::SparseEngine,
-    tenant_id: u32,
+    database_id: u64,
+    tenant_id: u64,
 }
 
 impl OriginDocEngine {
     fn engine(&self) -> nodedb::engine::document::store::DocumentEngine<'_> {
         let sparse = unsafe { &*self.sparse_ptr };
-        let mut engine =
-            nodedb::engine::document::store::DocumentEngine::new(sparse, self.tenant_id);
+        let mut engine = nodedb::engine::document::store::DocumentEngine::new(
+            sparse,
+            self.database_id,
+            self.tenant_id,
+        );
         let config =
             nodedb::engine::document::store::CollectionConfig::new("users").with_index("email");
         engine.register_collection(config);
@@ -52,10 +65,11 @@ impl OriginDocState {
         let sparse_ptr = &sparse as *const _;
         let doc_helper = OriginDocEngine {
             sparse_ptr,
-            tenant_id: 1,
+            database_id: DATABASE_ID,
+            tenant_id: TENANT_ID,
         };
 
-        let ids: Vec<String> = (0..10_000u32).map(|i| format!("doc:{i:05}")).collect();
+        let ids: Vec<StorageKey> = (0..10_000usize).map(storage_key_for).collect();
 
         // Pre-populate with JSON documents.
         {
@@ -75,7 +89,8 @@ impl OriginDocState {
             sparse,
             doc_engine: OriginDocEngine {
                 sparse_ptr: std::ptr::null(), // Fixed below.
-                tenant_id: 1,
+                database_id: DATABASE_ID,
+                tenant_id: TENANT_ID,
             },
             ids,
             _dir: dir,
@@ -93,7 +108,7 @@ impl OriginDocState {
 }
 
 struct LiteDocState {
-    db: nodedb_lite::NodeDbLite<nodedb_lite::storage::redb_storage::RedbStorage>,
+    db: std::sync::Arc<nodedb_lite::NodeDbLite<nodedb_lite::PagedbStorageMem>>,
     rt: tokio::runtime::Runtime,
     ids: Vec<String>,
     i: usize,
@@ -102,10 +117,10 @@ struct LiteDocState {
 impl LiteDocState {
     fn new() -> Self {
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let storage = nodedb_lite::storage::redb_storage::RedbStorage::open_in_memory().unwrap();
-        let db = rt
-            .block_on(nodedb_lite::NodeDbLite::open(storage, 1))
+        let storage = rt
+            .block_on(nodedb_lite::PagedbStorageMem::open_in_memory())
             .unwrap();
+        let db = rt.block_on(nodedb_lite::NodeDbLite::open(storage)).unwrap();
         let ids: Vec<String> = (0..10_000u32).map(|i| format!("doc:{i:05}")).collect();
 
         // Pre-populate.
@@ -319,7 +334,7 @@ fn origin_doc_query(b: &mut Bencher) {
             let idx = s.i % 10_000;
             let email = format!("user{idx}@example.com");
             let engine = s.engine();
-            let _ = black_box(engine.index_lookup("users", "email", &email));
+            let _ = black_box(engine.index_lookup("users", "email", &email, false));
             s.i += 1;
         });
     });

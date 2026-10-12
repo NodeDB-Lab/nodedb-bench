@@ -22,6 +22,13 @@ const VALUE_SIZE: usize = 1024;
 const OPS_PER_ITER: usize = 100;
 const SCAN_LENGTH: usize = 100;
 const ZIPFIAN_SKEW: f64 = 0.99;
+const DATABASE_ID: u64 = 0;
+const TENANT_ID: u64 = 1;
+
+/// Surrogate bound to the record at `index`. Surrogates start at 1.
+fn surrogate_for(index: u64) -> nodedb_types::Surrogate {
+    nodedb_types::Surrogate::new((index % u64::from(u32::MAX)) as u32 + 1)
+}
 
 // ===========================================================================
 // YCSB operations
@@ -71,7 +78,16 @@ impl OriginState {
         for i in 0..RECORD_COUNT {
             let key = datagen::kv_key(i);
             let val = datagen::kv_value(i, VALUE_SIZE);
-            engine.put(1, "ycsb", &key, &val, 0, now);
+            let _ = engine.put(nodedb::engine::kv::KvPutParams {
+                database_id: DATABASE_ID,
+                tenant_id: TENANT_ID,
+                collection: "ycsb",
+                key: &key,
+                value: &val,
+                ttl_ms: 0,
+                now_ms: now,
+                surrogate: surrogate_for(i),
+            });
         }
 
         Self {
@@ -86,44 +102,78 @@ impl OriginState {
     fn do_read(&mut self) {
         let idx = self.zipf.next(&mut self.rng);
         let key = datagen::kv_key(idx);
-        let _ = black_box(self.engine.get(1, "ycsb", &key, self.now));
+        let _ = black_box(
+            self.engine
+                .get(DATABASE_ID, TENANT_ID, "ycsb", &key, self.now),
+        );
     }
 
     fn do_update(&mut self) {
         let idx = self.zipf.next(&mut self.rng);
         let key = datagen::kv_key(idx);
         let val = datagen::kv_value(self.insert_counter, VALUE_SIZE);
-        self.engine.put(1, "ycsb", &key, &val, 0, self.now);
+        let _ = self.engine.put(nodedb::engine::kv::KvPutParams {
+            database_id: DATABASE_ID,
+            tenant_id: TENANT_ID,
+            collection: "ycsb",
+            key: &key,
+            value: &val,
+            ttl_ms: 0,
+            now_ms: self.now,
+            surrogate: surrogate_for(idx),
+        });
     }
 
     fn do_insert(&mut self) {
         let key = datagen::kv_key(self.insert_counter);
         let val = datagen::kv_value(self.insert_counter, VALUE_SIZE);
-        self.engine.put(1, "ycsb", &key, &val, 0, self.now);
+        let _ = self.engine.put(nodedb::engine::kv::KvPutParams {
+            database_id: DATABASE_ID,
+            tenant_id: TENANT_ID,
+            collection: "ycsb",
+            key: &key,
+            value: &val,
+            ttl_ms: 0,
+            now_ms: self.now,
+            surrogate: surrogate_for(self.insert_counter),
+        });
         self.insert_counter += 1;
     }
 
     fn do_scan(&mut self) {
         let idx = self.zipf.next(&mut self.rng);
         let cursor = datagen::kv_key(idx);
-        let _ = black_box(self.engine.scan(
-            1,
-            "ycsb",
-            &cursor,
-            SCAN_LENGTH,
-            self.now,
-            None,
-            None,
-            None,
-        ));
+        let _ = black_box(self.engine.scan(nodedb::engine::kv::KvScanParams {
+            database_id: DATABASE_ID,
+            tenant_id: TENANT_ID,
+            collection: "ycsb",
+            cursor: &cursor,
+            count: SCAN_LENGTH,
+            now_ms: self.now,
+            match_pattern: None,
+            filter_field: None,
+            filter_value: None,
+            surrogate_ceiling: None,
+        }));
     }
 
     fn do_rmw(&mut self) {
         let idx = self.zipf.next(&mut self.rng);
         let key = datagen::kv_key(idx);
-        let _ = self.engine.get(1, "ycsb", &key, self.now);
+        let _ = self
+            .engine
+            .get(DATABASE_ID, TENANT_ID, "ycsb", &key, self.now);
         let val = datagen::kv_value(self.insert_counter, VALUE_SIZE);
-        self.engine.put(1, "ycsb", &key, &val, 0, self.now);
+        let _ = self.engine.put(nodedb::engine::kv::KvPutParams {
+            database_id: DATABASE_ID,
+            tenant_id: TENANT_ID,
+            collection: "ycsb",
+            key: &key,
+            value: &val,
+            ttl_ms: 0,
+            now_ms: self.now,
+            surrogate: surrogate_for(idx),
+        });
     }
 }
 
@@ -132,7 +182,8 @@ impl OriginState {
 // ===========================================================================
 
 struct LiteState {
-    db: nodedb_lite::NodeDbLite<nodedb_lite::storage::redb_storage::RedbStorage>,
+    db: std::sync::Arc<nodedb_lite::NodeDbLite<nodedb_lite::PagedbStorageMem>>,
+    rt: tokio::runtime::Runtime,
     zipf: ScrambledZipfian,
     rng: rand::rngs::ThreadRng,
     insert_counter: u64,
@@ -141,23 +192,26 @@ struct LiteState {
 impl LiteState {
     fn new() -> Self {
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let storage = nodedb_lite::storage::redb_storage::RedbStorage::open_in_memory().unwrap();
-        let mut config = nodedb_lite::config::LiteConfig::default();
-        config.sync_enabled = false;
+        let storage = rt
+            .block_on(nodedb_lite::PagedbStorageMem::open_in_memory())
+            .unwrap();
+        let config = nodedb_lite::config::LiteConfig {
+            sync_enabled: false,
+            ..nodedb_lite::config::LiteConfig::default()
+        };
         let db = rt
-            .block_on(nodedb_lite::NodeDbLite::open_with_config(
-                storage, 1, config,
-            ))
+            .block_on(nodedb_lite::NodeDbLite::open_with_config(storage, config))
             .unwrap();
 
         for i in 0..RECORD_COUNT {
             let key = String::from_utf8(datagen::kv_key(i)).unwrap();
             let val = datagen::kv_value(i, VALUE_SIZE);
-            db.kv_put("ycsb", &key, &val).unwrap();
+            rt.block_on(db.kv_put("ycsb", &key, &val)).unwrap();
         }
 
         Self {
             db,
+            rt,
             zipf: ScrambledZipfian::new(RECORD_COUNT, ZIPFIAN_SKEW),
             rng: rand::rng(),
             insert_counter: RECORD_COUNT,
@@ -167,35 +221,38 @@ impl LiteState {
     fn do_read(&mut self) {
         let idx = self.zipf.next(&mut self.rng);
         let key = String::from_utf8(datagen::kv_key(idx)).unwrap();
-        let _ = black_box(self.db.kv_get("ycsb", &key));
+        let _ = black_box(self.rt.block_on(self.db.kv_get("ycsb", &key)));
     }
 
     fn do_update(&mut self) {
         let idx = self.zipf.next(&mut self.rng);
         let key = String::from_utf8(datagen::kv_key(idx)).unwrap();
         let val = datagen::kv_value(self.insert_counter, VALUE_SIZE);
-        let _ = self.db.kv_put("ycsb", &key, &val);
+        let _ = self.rt.block_on(self.db.kv_put("ycsb", &key, &val));
     }
 
     fn do_insert(&mut self) {
         let key = String::from_utf8(datagen::kv_key(self.insert_counter)).unwrap();
         let val = datagen::kv_value(self.insert_counter, VALUE_SIZE);
-        let _ = self.db.kv_put("ycsb", &key, &val);
+        let _ = self.rt.block_on(self.db.kv_put("ycsb", &key, &val));
         self.insert_counter += 1;
     }
 
     fn do_scan(&mut self) {
         let idx = self.zipf.next(&mut self.rng);
         let cursor = String::from_utf8(datagen::kv_key(idx)).unwrap();
-        let _ = black_box(self.db.kv_scan("ycsb", &cursor, SCAN_LENGTH));
+        let _ = black_box(
+            self.rt
+                .block_on(self.db.kv_scan("ycsb", &cursor, SCAN_LENGTH)),
+        );
     }
 
     fn do_rmw(&mut self) {
         let idx = self.zipf.next(&mut self.rng);
         let key = String::from_utf8(datagen::kv_key(idx)).unwrap();
-        let _ = self.db.kv_get("ycsb", &key);
+        let _ = self.rt.block_on(self.db.kv_get("ycsb", &key));
         let val = datagen::kv_value(self.insert_counter, VALUE_SIZE);
-        let _ = self.db.kv_put("ycsb", &key, &val);
+        let _ = self.rt.block_on(self.db.kv_put("ycsb", &key, &val));
     }
 }
 

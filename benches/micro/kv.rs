@@ -13,6 +13,20 @@ use std::hint::black_box;
 
 use fluxbench::flux;
 use fluxbench::prelude::*;
+use nodedb::engine::document::store::StorageKey;
+
+const DATABASE_ID: u64 = 0;
+const TENANT_ID: u64 = 1;
+
+/// Surrogate bound to the key at `index`. Surrogates start at 1.
+fn surrogate_for(index: usize) -> nodedb_types::Surrogate {
+    nodedb_types::Surrogate::new(index as u32 + 1)
+}
+
+/// Document storage key for the record at `index`.
+fn storage_key_for(index: usize) -> StorageKey {
+    StorageKey::for_surrogate(surrogate_for(index))
+}
 
 // ===========================================================================
 // Persistent state (survives across fluxbench iterations)
@@ -38,8 +52,17 @@ impl OriginKv {
         );
         let now = nodedb::engine::kv::current_ms();
         let keys: Vec<Vec<u8>> = (0..10_000u32).map(|i| i.to_be_bytes().to_vec()).collect();
-        for key in &keys {
-            engine.put(1, "b", key, &[0u8; 64], 0, now);
+        for (i, key) in keys.iter().enumerate() {
+            let _ = engine.put(nodedb::engine::kv::KvPutParams {
+                database_id: DATABASE_ID,
+                tenant_id: TENANT_ID,
+                collection: "b",
+                key,
+                value: &[0u8; 64],
+                ttl_ms: 0,
+                now_ms: now,
+                surrogate: surrogate_for(i),
+            });
         }
         Self {
             engine,
@@ -51,7 +74,8 @@ impl OriginKv {
 }
 
 struct LiteKv {
-    db: nodedb_lite::NodeDbLite<nodedb_lite::storage::redb_storage::RedbStorage>,
+    db: std::sync::Arc<nodedb_lite::NodeDbLite<nodedb_lite::PagedbStorageMem>>,
+    rt: tokio::runtime::Runtime,
     keys: Vec<String>,
     i: usize,
 }
@@ -59,21 +83,21 @@ struct LiteKv {
 impl LiteKv {
     fn new() -> Self {
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let storage = nodedb_lite::storage::redb_storage::RedbStorage::open_in_memory().unwrap();
-        let db = rt
-            .block_on(nodedb_lite::NodeDbLite::open(storage, 1))
+        let storage = rt
+            .block_on(nodedb_lite::PagedbStorageMem::open_in_memory())
             .unwrap();
+        let db = rt.block_on(nodedb_lite::NodeDbLite::open(storage)).unwrap();
         let keys: Vec<String> = (0..10_000u32).map(|i| format!("k:{i:05}")).collect();
         for key in &keys {
-            db.kv_put("b", key, &[0u8; 64]).unwrap();
+            rt.block_on(db.kv_put("b", key, &[0u8; 64])).unwrap();
         }
-        Self { db, keys, i: 0 }
+        Self { db, rt, keys, i: 0 }
     }
 }
 
 struct OriginDoc {
     sparse: nodedb::engine::sparse::btree::SparseEngine,
-    keys: Vec<String>,
+    keys: Vec<StorageKey>,
     _dir: tempfile::TempDir,
     i: usize,
 }
@@ -83,9 +107,11 @@ impl OriginDoc {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("bench.redb");
         let sparse = nodedb::engine::sparse::btree::SparseEngine::open(&path).unwrap();
-        let keys: Vec<String> = (0..10_000u32).map(|i| format!("k:{i:05}")).collect();
+        let keys: Vec<StorageKey> = (0..10_000usize).map(storage_key_for).collect();
         for key in &keys {
-            sparse.put(1, "b", key, &[0u8; 64]).unwrap();
+            sparse
+                .put(DATABASE_ID, TENANT_ID, "b", key, &[0u8; 64])
+                .unwrap();
         }
         Self {
             sparse,
@@ -168,19 +194,25 @@ fn origin_kv_get(b: &mut Bencher) {
         let now = s.now;
         b.iter(|| {
             let key = &s.keys[s.i % 10_000];
-            let _ = black_box(s.engine.get(1, "b", key, now));
+            let _ = black_box(s.engine.get(DATABASE_ID, TENANT_ID, "b", key, now));
             s.i += 1;
         });
     });
 }
 
-#[flux::bench(group = "engine_get", severity = "critical")]
+#[flux::bench(
+    group = "engine_get",
+    severity = "critical",
+    warmup = "2s",
+    measurement = "3s",
+    max_iterations = 10_000_000
+)]
 fn lite_kv_get(b: &mut Bencher) {
     LITE_KV.with(|cell| {
         let mut s = cell.borrow_mut();
         b.iter(|| {
             let key = &s.keys[s.i % 10_000];
-            let _ = black_box(s.db.kv_get("b", key));
+            let _ = black_box(s.rt.block_on(s.db.kv_get("b", key)));
             s.i += 1;
         });
     });
@@ -192,7 +224,7 @@ fn origin_doc_get(b: &mut Bencher) {
         let mut s = cell.borrow_mut();
         b.iter(|| {
             let key = &s.keys[s.i % 10_000];
-            let _ = black_box(s.sparse.get(1, "b", key));
+            let _ = black_box(s.sparse.get(DATABASE_ID, TENANT_ID, "b", key));
             s.i += 1;
         });
     });
@@ -228,8 +260,19 @@ fn origin_kv_set(b: &mut Bencher) {
         let now = s.now;
         let value = [0u8; 64];
         b.iter(|| {
-            let key = s.keys[s.i % 10_000].clone();
-            s.engine.put(1, "b", &key, &value, 0, now);
+            let idx = s.i % 10_000;
+            let key = s.keys[idx].clone();
+            let surrogate = surrogate_for(idx);
+            let _ = s.engine.put(nodedb::engine::kv::KvPutParams {
+                database_id: DATABASE_ID,
+                tenant_id: TENANT_ID,
+                collection: "b",
+                key: &key,
+                value: &value,
+                ttl_ms: 0,
+                now_ms: now,
+                surrogate,
+            });
             s.i += 1;
         });
     });
@@ -242,7 +285,7 @@ fn lite_kv_set(b: &mut Bencher) {
         let value = [0u8; 64];
         b.iter(|| {
             let key = &s.keys[s.i % 10_000];
-            let _ = s.db.kv_put("b", key, &value);
+            let _ = s.rt.block_on(s.db.kv_put("b", key, &value));
             s.i += 1;
         });
     });
@@ -255,7 +298,7 @@ fn origin_doc_set(b: &mut Bencher) {
         let value = [0u8; 64];
         b.iter(|| {
             let key = &s.keys[s.i % 10_000];
-            let _ = s.sparse.put(1, "b", key, &value);
+            let _ = s.sparse.put(DATABASE_ID, TENANT_ID, "b", key, &value);
             s.i += 1;
         });
     });
@@ -290,8 +333,8 @@ fn origin_doc_delete(b: &mut Bencher) {
         let value = [0u8; 64];
         b.iter(|| {
             let key = &s.keys[s.i % 10_000];
-            let _ = s.sparse.delete(1, "b", key);
-            let _ = s.sparse.put(1, "b", key, &value);
+            let _ = s.sparse.delete(DATABASE_ID, TENANT_ID, "b", key);
+            let _ = s.sparse.put(DATABASE_ID, TENANT_ID, "b", key, &value);
             s.i += 1;
         });
     });
@@ -304,9 +347,21 @@ fn origin_kv_delete(b: &mut Bencher) {
         let now = s.now;
         let value = [0u8; 64];
         b.iter(|| {
-            let key = s.keys[s.i % 10_000].clone();
-            s.engine.delete(1, "b", &[key.clone()], now);
-            s.engine.put(1, "b", &key, &value, 0, now);
+            let idx = s.i % 10_000;
+            let key = s.keys[idx].clone();
+            let surrogate = surrogate_for(idx);
+            s.engine
+                .delete(DATABASE_ID, TENANT_ID, "b", std::slice::from_ref(&key), now);
+            let _ = s.engine.put(nodedb::engine::kv::KvPutParams {
+                database_id: DATABASE_ID,
+                tenant_id: TENANT_ID,
+                collection: "b",
+                key: &key,
+                value: &value,
+                ttl_ms: 0,
+                now_ms: now,
+                surrogate,
+            });
             s.i += 1;
         });
     });
@@ -319,8 +374,8 @@ fn lite_kv_delete(b: &mut Bencher) {
         let value = [0u8; 64];
         b.iter(|| {
             let key = &s.keys[s.i % 10_000];
-            let _ = s.db.kv_delete("b", key);
-            let _ = s.db.kv_put("b", key, &value);
+            let _ = s.rt.block_on(s.db.kv_delete("b", key));
+            let _ = s.rt.block_on(s.db.kv_put("b", key, &value));
             s.i += 1;
         });
     });

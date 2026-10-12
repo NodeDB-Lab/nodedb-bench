@@ -13,6 +13,7 @@ use std::hint::black_box;
 
 use fluxbench::flux;
 use fluxbench::prelude::*;
+use nodedb::engine::document::store::StorageKey;
 use nodedb_bench::datagen;
 use nodedb_bench::zipfian::ScrambledZipfian;
 use rand::Rng;
@@ -20,6 +21,13 @@ use rand::Rng;
 const PRODUCT_COUNT: u64 = 50_000;
 const OPS_PER_ITER: usize = 50;
 const ZIPFIAN_SKEW: f64 = 0.99;
+const DATABASE_ID: u64 = 0;
+const TENANT_ID: u64 = 1;
+
+/// Storage key for the product at `index`. Surrogates start at 1.
+fn storage_key_for(index: u64) -> StorageKey {
+    StorageKey::for_surrogate(nodedb_types::Surrogate::new(index as u32 + 1))
+}
 
 static CATEGORIES: &[&str] = &[
     "electronics",
@@ -38,7 +46,7 @@ static CATEGORIES: &[&str] = &[
 
 struct OriginCatalog {
     sparse: nodedb::engine::sparse::btree::SparseEngine,
-    ids: Vec<String>,
+    ids: Vec<StorageKey>,
     _dir: tempfile::TempDir,
     zipf: ScrambledZipfian,
     rng: rand::rngs::ThreadRng,
@@ -51,11 +59,15 @@ impl OriginCatalog {
         let path = dir.path().join("catalog.redb");
         let sparse = nodedb::engine::sparse::btree::SparseEngine::open(&path).unwrap();
 
-        let ids: Vec<String> = (0..PRODUCT_COUNT).map(|i| format!("prod:{i:06}")).collect();
+        let ids: Vec<StorageKey> = (0..PRODUCT_COUNT).map(storage_key_for).collect();
 
         // Build DocumentEngine for setup with indexes.
         {
-            let mut doc_engine = nodedb::engine::document::store::DocumentEngine::new(&sparse, 1);
+            let mut doc_engine = nodedb::engine::document::store::DocumentEngine::new(
+                &sparse,
+                DATABASE_ID,
+                TENANT_ID,
+            );
             let config = nodedb::engine::document::store::CollectionConfig::new("products")
                 .with_index("category");
             doc_engine.register_collection(config);
@@ -77,7 +89,11 @@ impl OriginCatalog {
     }
 
     fn engine(&self) -> nodedb::engine::document::store::DocumentEngine<'_> {
-        let mut e = nodedb::engine::document::store::DocumentEngine::new(&self.sparse, 1);
+        let mut e = nodedb::engine::document::store::DocumentEngine::new(
+            &self.sparse,
+            DATABASE_ID,
+            TENANT_ID,
+        );
         let config = nodedb::engine::document::store::CollectionConfig::new("products")
             .with_index("category");
         e.register_collection(config);
@@ -94,7 +110,7 @@ impl OriginCatalog {
     fn do_browse(&mut self) {
         let cat = CATEGORIES[self.rng.random_range(0..CATEGORIES.len())];
         let engine = self.engine();
-        let _ = black_box(engine.index_lookup("products", "category", cat));
+        let _ = black_box(engine.index_lookup("products", "category", cat, false));
     }
 
     fn do_update(&mut self) {
@@ -106,7 +122,7 @@ impl OriginCatalog {
     }
 
     fn do_insert(&mut self) {
-        let id = format!("prod:{:06}", self.insert_counter);
+        let id = storage_key_for(self.insert_counter);
         let doc = datagen::catalog_document(self.insert_counter);
         let engine = self.engine();
         let _ = engine.put("products", &id, &doc);

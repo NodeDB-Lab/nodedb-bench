@@ -16,6 +16,18 @@ use fluxbench::prelude::*;
 use nodedb_bench::datagen;
 
 const BATCH_SIZE: usize = 1_000;
+const DATABASE_ID: u64 = 0;
+const TENANT_ID: u64 = 1;
+
+/// Surrogate bound to the row at `index`. Surrogates start at 1.
+fn surrogate_for(index: u64) -> nodedb_types::Surrogate {
+    nodedb_types::Surrogate::new((index % u64::from(u32::MAX)) as u32 + 1)
+}
+
+/// Document storage key for the row at `index`.
+fn storage_key_for(index: u64) -> nodedb::engine::document::store::StorageKey {
+    nodedb::engine::document::store::StorageKey::for_surrogate(surrogate_for(index))
+}
 
 // ===========================================================================
 // Origin KV state (in-memory hash table)
@@ -112,7 +124,17 @@ fn ingest_seq_origin_kv(b: &mut Bencher) {
             for _ in 0..BATCH_SIZE {
                 let key = datagen::kv_key(s.counter);
                 let val = datagen::metrics_record(s.counter).to_string();
-                s.engine.put(1, "metrics", &key, val.as_bytes(), 0, now);
+                let surrogate = surrogate_for(s.counter);
+                let _ = s.engine.put(nodedb::engine::kv::KvPutParams {
+                    database_id: DATABASE_ID,
+                    tenant_id: TENANT_ID,
+                    collection: "metrics",
+                    key: &key,
+                    value: val.as_bytes(),
+                    ttl_ms: 0,
+                    now_ms: now,
+                    surrogate,
+                });
                 s.counter += 1;
             }
         });
@@ -130,9 +152,11 @@ fn ingest_seq_origin_sparse(b: &mut Bencher) {
         let mut s = cell.borrow_mut();
         b.iter(|| {
             for _ in 0..BATCH_SIZE {
-                let key = String::from_utf8(datagen::kv_key(s.counter)).unwrap();
+                let key = storage_key_for(s.counter);
                 let val = datagen::metrics_record(s.counter).to_string();
-                let _ = s.sparse.put(1, "metrics", &key, val.as_bytes());
+                let _ = s
+                    .sparse
+                    .put(DATABASE_ID, TENANT_ID, "metrics", &key, val.as_bytes());
                 s.counter += 1;
             }
         });
@@ -178,19 +202,17 @@ fn ingest_batch_origin_sparse(b: &mut Bencher) {
     SPARSE.with(|cell| {
         let mut s = cell.borrow_mut();
         b.iter(|| {
-            let docs: Vec<(String, Vec<u8>)> = (0..BATCH_SIZE)
+            let docs: Vec<(nodedb::engine::document::store::StorageKey, Vec<u8>)> = (0..BATCH_SIZE)
                 .map(|_| {
-                    let key = String::from_utf8(datagen::kv_key(s.counter)).unwrap();
+                    let key = storage_key_for(s.counter);
                     let val = datagen::metrics_record(s.counter).to_string().into_bytes();
                     s.counter += 1;
                     (key, val)
                 })
                 .collect();
-            let refs: Vec<(&str, &[u8])> = docs
-                .iter()
-                .map(|(k, v)| (k.as_str(), v.as_slice()))
-                .collect();
-            let _ = black_box(s.sparse.batch_put(1, "metrics", &refs));
+            let refs: Vec<(nodedb::engine::document::store::StorageKey, &[u8])> =
+                docs.iter().map(|(k, v)| (*k, v.as_slice())).collect();
+            let _ = black_box(s.sparse.batch_put(DATABASE_ID, TENANT_ID, "metrics", &refs));
         });
     });
 }
@@ -242,7 +264,16 @@ fn ingest_mixed_origin_kv(b: &mut Bencher) {
         for i in 0..10_000u64 {
             let key = datagen::kv_key(i);
             let val = datagen::metrics_record(i).to_string();
-            s.engine.put(1, "metrics", &key, val.as_bytes(), 0, now);
+            let _ = s.engine.put(nodedb::engine::kv::KvPutParams {
+                database_id: DATABASE_ID,
+                tenant_id: TENANT_ID,
+                collection: "metrics",
+                key: &key,
+                value: val.as_bytes(),
+                ttl_ms: 0,
+                now_ms: now,
+                surrogate: surrogate_for(i),
+            });
         }
         s.counter = 10_000;
 
@@ -252,12 +283,22 @@ fn ingest_mixed_origin_kv(b: &mut Bencher) {
                     // Read a recent key.
                     let read_idx = s.counter.saturating_sub(100 + (i as u64 % 100));
                     let key = datagen::kv_key(read_idx);
-                    let _ = black_box(s.engine.get(1, "metrics", &key, now));
+                    let _ = black_box(s.engine.get(DATABASE_ID, TENANT_ID, "metrics", &key, now));
                 } else {
                     // Append.
                     let key = datagen::kv_key(s.counter);
                     let val = datagen::metrics_record(s.counter).to_string();
-                    s.engine.put(1, "metrics", &key, val.as_bytes(), 0, now);
+                    let surrogate = surrogate_for(s.counter);
+                    let _ = s.engine.put(nodedb::engine::kv::KvPutParams {
+                        database_id: DATABASE_ID,
+                        tenant_id: TENANT_ID,
+                        collection: "metrics",
+                        key: &key,
+                        value: val.as_bytes(),
+                        ttl_ms: 0,
+                        now_ms: now,
+                        surrogate,
+                    });
                     s.counter += 1;
                 }
             }

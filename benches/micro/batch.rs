@@ -11,6 +11,13 @@ use fluxbench::flux;
 use fluxbench::prelude::*;
 
 const BATCH_SIZE: usize = 1_000;
+const DATABASE_ID: u64 = 0;
+const TENANT_ID: u64 = 1;
+
+/// Surrogate bound to the record at `index`. Surrogates start at 1.
+fn surrogate_for(index: usize) -> nodedb_types::Surrogate {
+    nodedb_types::Surrogate::new((index % u32::MAX as usize) as u32 + 1)
+}
 
 // ===========================================================================
 // Persistent state
@@ -36,7 +43,7 @@ impl OriginBatch {
 }
 
 struct LiteBatch {
-    db: nodedb_lite::NodeDbLite<nodedb_lite::storage::redb_storage::RedbStorage>,
+    db: std::sync::Arc<nodedb_lite::NodeDbLite<nodedb_lite::PagedbStorageMem>>,
     rt: tokio::runtime::Runtime,
     round: usize,
 }
@@ -44,10 +51,10 @@ struct LiteBatch {
 impl LiteBatch {
     fn new() -> Self {
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let storage = nodedb_lite::storage::redb_storage::RedbStorage::open_in_memory().unwrap();
-        let db = rt
-            .block_on(nodedb_lite::NodeDbLite::open(storage, 1))
+        let storage = rt
+            .block_on(nodedb_lite::PagedbStorageMem::open_in_memory())
             .unwrap();
+        let db = rt.block_on(nodedb_lite::NodeDbLite::open(storage)).unwrap();
         Self { db, rt, round: 0 }
     }
 }
@@ -90,14 +97,15 @@ fn origin_batch_insert(b: &mut Bencher) {
         let value = [0u8; 64];
         b.iter(|| {
             let base = s.round * BATCH_SIZE;
-            let docs: Vec<(&str, &[u8])> = (0..BATCH_SIZE)
+            let docs: Vec<(nodedb::engine::document::store::StorageKey, &[u8])> = (0..BATCH_SIZE)
                 .map(|i| {
-                    // Use leaked strings for stable references within iter.
-                    let id: &str = Box::leak(format!("d:{}", base + i).into_boxed_str());
-                    (id, value.as_slice())
+                    let key = nodedb::engine::document::store::StorageKey::for_surrogate(
+                        surrogate_for(base + i),
+                    );
+                    (key, value.as_slice())
                 })
                 .collect();
-            let _ = black_box(s.sparse.batch_put(1, "b", &docs));
+            let _ = black_box(s.sparse.batch_put(DATABASE_ID, TENANT_ID, "b", &docs));
             s.round += 1;
         });
     });
@@ -111,7 +119,7 @@ fn lite_batch_insert(b: &mut Bencher) {
             let base = s.round * BATCH_SIZE;
             for i in 0..BATCH_SIZE {
                 let key = format!("d:{}", base + i);
-                let _ = s.db.kv_put("b", &key, &[0u8; 64]);
+                let _ = s.rt.block_on(s.db.kv_put("b", &key, &[0u8; 64]));
             }
             s.round += 1;
         });
@@ -196,7 +204,17 @@ fn origin_kv_batch_insert(b: &mut Bencher) {
             let base = s.round * BATCH_SIZE;
             for i in 0..BATCH_SIZE {
                 let key = (base + i).to_be_bytes().to_vec();
-                s.engine.put(1, "b", &key, &value, 0, now);
+                let surrogate = surrogate_for(base + i);
+                let _ = s.engine.put(nodedb::engine::kv::KvPutParams {
+                    database_id: DATABASE_ID,
+                    tenant_id: TENANT_ID,
+                    collection: "b",
+                    key: &key,
+                    value: &value,
+                    ttl_ms: 0,
+                    now_ms: now,
+                    surrogate,
+                });
             }
             s.round += 1;
         });
