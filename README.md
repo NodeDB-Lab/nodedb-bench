@@ -109,6 +109,15 @@ cargo bench --bench micro_distance -- --baseline target/fluxbench/baseline.json
 | `--baseline <path>` | Compare current run against saved JSON baseline |
 | `--save-baseline` | Persist baseline JSON after run |
 
+## Disk baseline
+
+`scripts/disk-io.fio` measures the io_uring paths of one disk: a 4k write with `fdatasync`, random reads and sequential transfers. It needs `fio` and Linux.
+
+```sh
+fio --directory=<dir on the disk> scripts/disk-io.fio
+rm <dir on the disk>/nodedb-fio.tmp
+```
+
 ## Configuration (`flux.toml`)
 
 `flux.toml` sets FluxBench defaults. Macro attributes on `#[flux::bench]` and CLI flags override `flux.toml`.
