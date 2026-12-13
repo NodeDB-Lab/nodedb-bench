@@ -1,4 +1,4 @@
-#![allow(dead_code, unsafe_code)]
+#![allow(dead_code)]
 //! Sustained ingest benchmarks: Origin vs SQLite.
 //!
 //! Simulates timeseries/logging workloads: high-throughput sequential
@@ -10,6 +10,7 @@
 
 use std::cell::RefCell;
 use std::hint::black_box;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use fluxbench::flux;
 use fluxbench::prelude::*;
@@ -80,7 +81,6 @@ impl SparseIngest {
 
 struct SqliteIngest {
     conn: rusqlite::Connection,
-    counter: u64,
 }
 
 impl SqliteIngest {
@@ -96,7 +96,7 @@ impl SqliteIngest {
              );",
         )
         .unwrap();
-        Self { conn, counter: 0 }
+        Self { conn }
     }
 }
 
@@ -154,9 +154,15 @@ fn ingest_seq_origin_sparse(b: &mut Bencher) {
             for _ in 0..BATCH_SIZE {
                 let key = storage_key_for(s.counter);
                 let val = datagen::metrics_record(s.counter).to_string();
-                let _ = s
-                    .sparse
-                    .put(DATABASE_ID, TENANT_ID, "metrics", &key, val.as_bytes());
+                let sys_from = (s.counter + 1) as i64;
+                let _ = s.sparse.put(
+                    DATABASE_ID,
+                    TENANT_ID,
+                    "metrics",
+                    &key,
+                    val.as_bytes(),
+                    sys_from,
+                );
                 s.counter += 1;
             }
         });
@@ -172,17 +178,16 @@ fn ingest_seq_origin_sparse(b: &mut Bencher) {
 fn ingest_seq_sqlite(b: &mut Bencher) {
     SQLITE.with(|cell| {
         let s = cell.borrow();
-        static mut CTR: u64 = 0;
+        static CTR: AtomicU64 = AtomicU64::new(0);
         let mut stmt = s
             .conn
             .prepare_cached("INSERT INTO metrics(id,data) VALUES(?1,?2)")
             .unwrap();
         b.iter(|| {
             for _ in 0..BATCH_SIZE {
-                let ctr = unsafe { CTR };
+                let ctr = CTR.fetch_add(1, Ordering::Relaxed);
                 let val = datagen::metrics_record(ctr).to_string();
                 let _ = stmt.execute(rusqlite::params![ctr as i64, val]);
-                unsafe { CTR += 1 };
             }
         });
     });
@@ -202,17 +207,33 @@ fn ingest_batch_origin_sparse(b: &mut Bencher) {
     SPARSE.with(|cell| {
         let mut s = cell.borrow_mut();
         b.iter(|| {
-            let docs: Vec<(nodedb::engine::document::store::StorageKey, Vec<u8>)> = (0..BATCH_SIZE)
+            let docs: Vec<(nodedb::engine::document::store::StorageKey, i64, Vec<u8>)> = (0
+                ..BATCH_SIZE)
                 .map(|_| {
                     let key = storage_key_for(s.counter);
+                    let sys_from = (s.counter + 1) as i64;
                     let val = datagen::metrics_record(s.counter).to_string().into_bytes();
                     s.counter += 1;
-                    (key, val)
+                    (key, sys_from, val)
                 })
                 .collect();
-            let refs: Vec<(nodedb::engine::document::store::StorageKey, &[u8])> =
-                docs.iter().map(|(k, v)| (*k, v.as_slice())).collect();
-            let _ = black_box(s.sparse.batch_put(DATABASE_ID, TENANT_ID, "metrics", &refs));
+            let txn = s.sparse.begin_write().unwrap();
+            for (key, sys_from, val) in &docs {
+                let _ = s.sparse.versioned_put_in_txn(
+                    &txn,
+                    nodedb::engine::sparse::btree_versioned::VersionedPut {
+                        database_id: DATABASE_ID,
+                        tenant: TENANT_ID,
+                        coll: "metrics",
+                        doc_id: key,
+                        sys_from: *sys_from,
+                        valid_from_ms: i64::MIN,
+                        valid_until_ms: i64::MAX,
+                        body: val,
+                    },
+                );
+            }
+            let _ = black_box(txn.commit());
         });
     });
 }
@@ -226,7 +247,7 @@ fn ingest_batch_origin_sparse(b: &mut Bencher) {
 fn ingest_batch_sqlite(b: &mut Bencher) {
     SQLITE.with(|cell| {
         let s = cell.borrow();
-        static mut CTR: u64 = 10_000_000;
+        static CTR: AtomicU64 = AtomicU64::new(10_000_000);
         b.iter(|| {
             let tx = s.conn.unchecked_transaction().unwrap();
             {
@@ -235,10 +256,9 @@ fn ingest_batch_sqlite(b: &mut Bencher) {
                     .prepare_cached("INSERT INTO metrics(id,data) VALUES(?1,?2)")
                     .unwrap();
                 for _ in 0..BATCH_SIZE {
-                    let ctr = unsafe { CTR };
+                    let ctr = CTR.fetch_add(1, Ordering::Relaxed);
                     let val = datagen::metrics_record(ctr).to_string();
                     let _ = stmt.execute(rusqlite::params![ctr as i64, val]);
-                    unsafe { CTR += 1 };
                 }
             }
             let _ = black_box(tx.commit());
@@ -331,11 +351,11 @@ fn ingest_mixed_sqlite(b: &mut Bencher) {
             tx.commit().unwrap();
         }
 
-        static mut CTR: u64 = 10_000;
+        static CTR: AtomicU64 = AtomicU64::new(10_000);
         b.iter(|| {
             for i in 0..OPS_PER_ITER {
                 if i % 10 == 0 {
-                    let ctr = unsafe { CTR };
+                    let ctr = CTR.load(Ordering::Relaxed);
                     let read_id = ctr.saturating_sub(100 + (i as u64 % 100));
                     let mut stmt = s
                         .conn
@@ -345,14 +365,13 @@ fn ingest_mixed_sqlite(b: &mut Bencher) {
                         stmt.query_row(rusqlite::params![read_id as i64], |row| row.get(0));
                     let _ = black_box(r);
                 } else {
-                    let ctr = unsafe { CTR };
+                    let ctr = CTR.fetch_add(1, Ordering::Relaxed);
                     let val = datagen::metrics_record(ctr).to_string();
                     let mut stmt = s
                         .conn
                         .prepare_cached("INSERT OR REPLACE INTO metrics(id,data) VALUES(?1,?2)")
                         .unwrap();
                     let _ = stmt.execute(rusqlite::params![ctr as i64, val]);
-                    unsafe { CTR += 1 };
                 }
             }
         });
@@ -406,5 +425,8 @@ struct IngestMixedSpeedup;
 
 fn main() {
     eprintln!("Ingest benchmarks: {BATCH_SIZE} records/iter");
-    fluxbench::run().unwrap();
+    if let Err(e) = fluxbench::run() {
+        eprintln!("Error: {e}");
+        std::process::exit(1);
+    }
 }

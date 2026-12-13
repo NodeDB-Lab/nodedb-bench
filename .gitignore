@@ -100,4 +100,5 @@ dmypy.json
 *.log
 .gradle/
 
-.cargo/
+.cargo/*
+!.cargo/config.toml.example

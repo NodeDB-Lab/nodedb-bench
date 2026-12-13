@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 //! LSQB-style (Labelled Subgraph Query Benchmark) labelled subgraph queries
 //! over a synthetic LDBC-SNB-projected social graph, run over NodeDB's pgwire
 //! protocol.
@@ -25,10 +24,12 @@
 //!   engine that aggregates server-side.
 //! - **No edge-type disjunction `[:A|B]`.** q6 (tags on posts OR comments) is
 //!   split into two separate MATCH queries and the counts summed client-side.
-//! - **No property-field WHERE predicates.** `WHERE a.field = 'x'` is an
-//!   executor stub (always true) and is deliberately NOT used. Only
-//!   binding-vs-binding node-identity inequality (`WHERE p1 <> p3`) is used,
-//!   and never chained with `AND` (multi-predicate AND is unverified).
+//! - **Structural-only WHERE predicates in this suite.** Only
+//!   binding-vs-binding node-identity inequality (`WHERE p1 <> p3`) is used
+//!   here because these LSQB queries are structural pattern matches;
+//!   property-field `WHERE` predicates and boolean `AND`/`OR`/`NOT`
+//!   combinators are supported by the MATCH executor when node properties
+//!   are present.
 //! - **q8 grouping is client-side only.** The server returns raw `Tag`
 //!   bindings; per-tag grouping / top-k would be done by the caller. Here we
 //!   measure the scan+match cost and the total match count.
@@ -44,7 +45,7 @@ use fluxbench::flux;
 use fluxbench::prelude::*;
 
 use nodedb_bench::graph::GraphFixture;
-use nodedb_bench::snb::{SnbConfig, SnbGraph, load_snb};
+use nodedb_bench::snb::{SnbConfig, load_snb};
 
 /// Collection name for all LSQB benches.
 const COLL: &str = "bench_lsqb";
@@ -54,22 +55,16 @@ const PGWIRE_PORT: u16 = 6391;
 
 // ── Persistent state (thread_local — created ONCE per bench run) ──────────────
 
-/// Fixture + the loaded graph's anchor, kept alive for the whole bench session.
-struct Lsqb {
-    g: GraphFixture,
-    snb: SnbGraph,
-}
-
 /// Build the LSQB state: connect, create collection, load the SNB graph once.
-fn build() -> Lsqb {
+fn build() -> GraphFixture {
     let g = GraphFixture::connect(PGWIRE_PORT, COLL);
     g.create_graph_collection();
-    let snb = load_snb(&g, &SnbConfig::small());
-    Lsqb { g, snb }
+    let _ = load_snb(&g, &SnbConfig::small());
+    g
 }
 
 thread_local! {
-    static G: RefCell<Lsqb> = RefCell::new(build());
+    static G: RefCell<GraphFixture> = RefCell::new(build());
 }
 
 // ── Benchmarks ────────────────────────────────────────────────────────────────
@@ -78,9 +73,9 @@ thread_local! {
 #[flux::bench(group = "lsqb")]
 fn q1_friends_of_friends(b: &mut Bencher) {
     G.with(|cell| {
-        let s = cell.borrow();
+        let g = cell.borrow();
         b.iter(|| {
-            s.g.query_count(
+            g.query_count(
                 "MATCH (p1:Person)-[:KNOWS]->(p2:Person)-[:KNOWS]->(p3:Person) \
                  WHERE p1 <> p3 RETURN p1, p3",
             )
@@ -92,10 +87,8 @@ fn q1_friends_of_friends(b: &mut Bencher) {
 #[flux::bench(group = "lsqb")]
 fn q2_var_length_path(b: &mut Bencher) {
     G.with(|cell| {
-        let s = cell.borrow();
-        b.iter(|| {
-            s.g.query_count("MATCH (a:Person)-[:KNOWS*2..3]->(b:Person) RETURN a, b")
-        });
+        let g = cell.borrow();
+        b.iter(|| g.query_count("MATCH (a:Person)-[:KNOWS*2..3]->(b:Person) RETURN a, b"));
     });
 }
 
@@ -103,9 +96,9 @@ fn q2_var_length_path(b: &mut Bencher) {
 #[flux::bench(group = "lsqb")]
 fn q3_triangle(b: &mut Bencher) {
     G.with(|cell| {
-        let s = cell.borrow();
+        let g = cell.borrow();
         b.iter(|| {
-            s.g.query_count(
+            g.query_count(
                 "MATCH (a:Person)-[:KNOWS]->(b:Person), (b)-[:KNOWS]->(c:Person), \
                  (a)-[:KNOWS]->(c) WHERE a <> c RETURN a, b, c",
             )
@@ -117,10 +110,8 @@ fn q3_triangle(b: &mut Bencher) {
 #[flux::bench(group = "lsqb")]
 fn q4_comment_creator(b: &mut Bencher) {
     G.with(|cell| {
-        let s = cell.borrow();
-        b.iter(|| {
-            s.g.query_count("MATCH (c:Comment)-[:HAS_CREATOR]->(p:Person) RETURN c, p")
-        });
+        let g = cell.borrow();
+        b.iter(|| g.query_count("MATCH (c:Comment)-[:HAS_CREATOR]->(p:Person) RETURN c, p"));
     });
 }
 
@@ -128,9 +119,9 @@ fn q4_comment_creator(b: &mut Bencher) {
 #[flux::bench(group = "lsqb")]
 fn q5_forum_post_tag(b: &mut Bencher) {
     G.with(|cell| {
-        let s = cell.borrow();
+        let g = cell.borrow();
         b.iter(|| {
-            s.g.query_count(
+            g.query_count(
                 "MATCH (f:Forum)-[:CONTAINER_OF]->(po:Post)-[:HAS_TAG]->(t:Tag) \
                  RETURN f, po, t",
             )
@@ -146,12 +137,10 @@ fn q5_forum_post_tag(b: &mut Bencher) {
 #[flux::bench(group = "lsqb")]
 fn q6_tag_disjunction(b: &mut Bencher) {
     G.with(|cell| {
-        let s = cell.borrow();
+        let g = cell.borrow();
         b.iter(|| {
-            let posts =
-                s.g.query_count("MATCH (po:Post)-[:HAS_TAG]->(t:Tag) RETURN po, t");
-            let comments =
-                s.g.query_count("MATCH (cm:Comment)-[:HAS_TAG]->(t:Tag) RETURN cm, t");
+            let posts = g.query_count("MATCH (po:Post)-[:HAS_TAG]->(t:Tag) RETURN po, t");
+            let comments = g.query_count("MATCH (cm:Comment)-[:HAS_TAG]->(t:Tag) RETURN cm, t");
             posts + comments
         });
     });
@@ -161,10 +150,8 @@ fn q6_tag_disjunction(b: &mut Bencher) {
 #[flux::bench(group = "lsqb")]
 fn q7_undirected_knows(b: &mut Bencher) {
     G.with(|cell| {
-        let s = cell.borrow();
-        b.iter(|| {
-            s.g.query_count("MATCH (a:Person)-[:KNOWS]-(b:Person) RETURN a, b")
-        });
+        let g = cell.borrow();
+        b.iter(|| g.query_count("MATCH (a:Person)-[:KNOWS]-(b:Person) RETURN a, b"));
     });
 }
 
@@ -176,10 +163,8 @@ fn q7_undirected_knows(b: &mut Bencher) {
 #[flux::bench(group = "lsqb")]
 fn q8_tag_scan(b: &mut Bencher) {
     G.with(|cell| {
-        let s = cell.borrow();
-        b.iter(|| {
-            s.g.query_count("MATCH (m:Post)-[:HAS_TAG]->(t:Tag) RETURN t")
-        });
+        let g = cell.borrow();
+        b.iter(|| g.query_count("MATCH (m:Post)-[:HAS_TAG]->(t:Tag) RETURN t"));
     });
 }
 
@@ -187,9 +172,9 @@ fn q8_tag_scan(b: &mut Bencher) {
 #[flux::bench(group = "lsqb")]
 fn q9_ordered_limit(b: &mut Bencher) {
     G.with(|cell| {
-        let s = cell.borrow();
+        let g = cell.borrow();
         b.iter(|| {
-            s.g.exec("MATCH (p:Person)-[:KNOWS]->(q:Person) RETURN p, q ORDER BY p LIMIT 100");
+            g.exec("MATCH (p:Person)-[:KNOWS]->(q:Person) RETURN p, q ORDER BY p LIMIT 100");
         });
     });
 }
@@ -204,5 +189,10 @@ fn main() {
     let _server = nodedb_bench::server::ManagedServer::spawn_pgwire(PGWIRE_PORT)
         .expect("failed to spawn NodeDB binary — set NODEDB_BIN or build with `cargo build --release -p nodedb`");
 
-    fluxbench::run().unwrap();
+    let res = fluxbench::run();
+    drop(_server);
+    if let Err(e) = res {
+        eprintln!("Error: {e}");
+        std::process::exit(1);
+    }
 }

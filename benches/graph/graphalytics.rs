@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 //! LDBC Graphalytics-style graph algorithm benchmarks over NodeDB wire protocol.
 //!
 //! Algorithms covered (LDBC Graphalytics 5 core algorithms):
@@ -146,5 +145,10 @@ fn main() {
     let _server = nodedb_bench::server::ManagedServer::spawn_pgwire(PGWIRE_PORT)
         .expect("failed to spawn NodeDB binary — set NODEDB_BIN or build with `cargo build --release -p nodedb`");
 
-    fluxbench::run().unwrap();
+    let res = fluxbench::run();
+    drop(_server);
+    if let Err(e) = res {
+        eprintln!("Error: {e}");
+        std::process::exit(1);
+    }
 }

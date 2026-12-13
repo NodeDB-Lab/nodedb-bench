@@ -35,7 +35,7 @@ impl ManagedServer {
         eprintln!("Spawning NodeDB: {bin}");
         let child = Command::new(&bin)
             .env("NODEDB_DATA_DIR", data_dir.path())
-            .env("NODEDB_RESP_LISTEN", format!("127.0.0.1:{port}"))
+            .env("NODEDB_PORT_RESP", port.to_string())
             .env("RUST_LOG", "warn")
             .stdout(Stdio::null())
             .stderr(Stdio::null())

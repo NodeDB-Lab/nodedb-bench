@@ -1,4 +1,4 @@
-#![allow(dead_code, unsafe_code)]
+#![allow(dead_code)]
 //! KV engine benchmarks: Origin vs Lite vs SQLite vs Redis.
 //!
 //! Engine-level: Origin KvEngine (hash table) vs Lite KV (CRDT + redb) vs SQLite.
@@ -10,6 +10,7 @@
 
 use std::cell::RefCell;
 use std::hint::black_box;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use fluxbench::flux;
 use fluxbench::prelude::*;
@@ -100,6 +101,7 @@ struct OriginDoc {
     keys: Vec<StorageKey>,
     _dir: tempfile::TempDir,
     i: usize,
+    sys_from: i64,
 }
 
 impl OriginDoc {
@@ -108,16 +110,18 @@ impl OriginDoc {
         let path = dir.path().join("bench.redb");
         let sparse = nodedb::engine::sparse::btree::SparseEngine::open(&path).unwrap();
         let keys: Vec<StorageKey> = (0..10_000usize).map(storage_key_for).collect();
-        for key in &keys {
+        for (idx, key) in keys.iter().enumerate() {
             sparse
-                .put(DATABASE_ID, TENANT_ID, "b", key, &[0u8; 64])
+                .put(DATABASE_ID, TENANT_ID, "b", key, &[0u8; 64], idx as i64 + 1)
                 .unwrap();
         }
+        let sys_from = keys.len() as i64 + 1;
         Self {
             sparse,
             keys,
             _dir: dir,
             i: 0,
+            sys_from,
         }
     }
 }
@@ -238,13 +242,13 @@ fn sqlite_kv_get(b: &mut Bencher) {
             .conn
             .prepare_cached("SELECT val FROM kv WHERE key=?1")
             .unwrap();
-        static mut I: usize = 0;
+        static I: AtomicUsize = AtomicUsize::new(0);
         b.iter(|| {
-            let key = &s.keys[unsafe { I } % 10_000];
+            let idx = I.fetch_add(1, Ordering::Relaxed);
+            let key = &s.keys[idx % 10_000];
             let r: rusqlite::Result<Vec<u8>> =
                 stmt.query_row(rusqlite::params![key], |row| row.get(0));
             let _ = black_box(r);
-            unsafe { I += 1 };
         });
     });
 }
@@ -298,7 +302,10 @@ fn origin_doc_set(b: &mut Bencher) {
         let value = [0u8; 64];
         b.iter(|| {
             let key = &s.keys[s.i % 10_000];
-            let _ = s.sparse.put(DATABASE_ID, TENANT_ID, "b", key, &value);
+            s.sys_from += 1;
+            let _ = s
+                .sparse
+                .put(DATABASE_ID, TENANT_ID, "b", key, &value, s.sys_from);
             s.i += 1;
         });
     });
@@ -313,11 +320,11 @@ fn sqlite_kv_set(b: &mut Bencher) {
             .conn
             .prepare_cached("INSERT OR REPLACE INTO kv(key,val) VALUES(?1,?2)")
             .unwrap();
-        static mut I: usize = 0;
+        static I: AtomicUsize = AtomicUsize::new(0);
         b.iter(|| {
-            let key = &s.keys[unsafe { I } % 10_000];
+            let idx = I.fetch_add(1, Ordering::Relaxed);
+            let key = &s.keys[idx % 10_000];
             let _ = stmt.execute(rusqlite::params![key, &value]);
-            unsafe { I += 1 };
         });
     });
 }
@@ -333,8 +340,14 @@ fn origin_doc_delete(b: &mut Bencher) {
         let value = [0u8; 64];
         b.iter(|| {
             let key = &s.keys[s.i % 10_000];
-            let _ = s.sparse.delete(DATABASE_ID, TENANT_ID, "b", key);
-            let _ = s.sparse.put(DATABASE_ID, TENANT_ID, "b", key, &value);
+            s.sys_from += 1;
+            let _ = s
+                .sparse
+                .delete(DATABASE_ID, TENANT_ID, "b", key, s.sys_from);
+            s.sys_from += 1;
+            let _ = s
+                .sparse
+                .put(DATABASE_ID, TENANT_ID, "b", key, &value, s.sys_from);
             s.i += 1;
         });
     });
@@ -394,12 +407,12 @@ fn sqlite_kv_delete(b: &mut Bencher) {
             .conn
             .prepare_cached("INSERT OR REPLACE INTO kv(key,val) VALUES(?1,?2)")
             .unwrap();
-        static mut I: usize = 0;
+        static I: AtomicUsize = AtomicUsize::new(0);
         b.iter(|| {
-            let key = &s.keys[unsafe { I } % 10_000];
+            let idx = I.fetch_add(1, Ordering::Relaxed);
+            let key = &s.keys[idx % 10_000];
             let _ = del.execute(rusqlite::params![key]);
             let _ = ins.execute(rusqlite::params![key, &value]);
-            unsafe { I += 1 };
         });
     });
 }
@@ -416,14 +429,12 @@ fn wire_nodedb_get(b: &mut Bencher) {
     WIRE_NDB.with(|cell| {
         let mut conn = cell.borrow_mut();
         let conn = conn.as_mut().unwrap();
-        static mut I: u32 = 0;
+        static I: AtomicU32 = AtomicU32::new(0);
         b.iter(|| {
-            let key = format!("bk:{:04}", unsafe { I } % 1_000);
+            let idx = I.fetch_add(1, Ordering::Relaxed);
+            let key = format!("bk:{:04}", idx % 1_000);
             let r: redis::RedisResult<Option<String>> = redis::cmd("GET").arg(&key).query(conn);
             let _ = black_box(r);
-            unsafe {
-                I += 1;
-            }
         });
     });
 }
@@ -436,14 +447,12 @@ fn wire_redis_get(b: &mut Bencher) {
     WIRE_REDIS.with(|cell| {
         let mut conn = cell.borrow_mut();
         let conn = conn.as_mut().unwrap();
-        static mut I: u32 = 0;
+        static I: AtomicU32 = AtomicU32::new(0);
         b.iter(|| {
-            let key = format!("rk:{:04}", unsafe { I } % 1_000);
+            let idx = I.fetch_add(1, Ordering::Relaxed);
+            let key = format!("rk:{:04}", idx % 1_000);
             let r: redis::RedisResult<Option<String>> = redis::cmd("GET").arg(&key).query(conn);
             let _ = black_box(r);
-            unsafe {
-                I += 1;
-            }
         });
     });
 }
@@ -460,14 +469,12 @@ fn wire_nodedb_set(b: &mut Bencher) {
     WIRE_NDB.with(|cell| {
         let mut conn = cell.borrow_mut();
         let conn = conn.as_mut().unwrap();
-        static mut I: u32 = 0;
+        static I: AtomicU32 = AtomicU32::new(0);
         b.iter(|| {
-            let key = format!("bs:{:05}", unsafe { I });
+            let idx = I.fetch_add(1, Ordering::Relaxed);
+            let key = format!("bs:{idx:05}");
             let _: redis::RedisResult<()> =
                 redis::cmd("SET").arg(&key).arg("v64pad_xxxxx").query(conn);
-            unsafe {
-                I += 1;
-            }
         });
     });
 }
@@ -480,14 +487,12 @@ fn wire_redis_set(b: &mut Bencher) {
     WIRE_REDIS.with(|cell| {
         let mut conn = cell.borrow_mut();
         let conn = conn.as_mut().unwrap();
-        static mut I: u32 = 0;
+        static I: AtomicU32 = AtomicU32::new(0);
         b.iter(|| {
-            let key = format!("rs:{:05}", unsafe { I });
+            let idx = I.fetch_add(1, Ordering::Relaxed);
+            let key = format!("rs:{idx:05}");
             let _: redis::RedisResult<()> =
                 redis::cmd("SET").arg(&key).arg("v64pad_xxxxx").query(conn);
-            unsafe {
-                I += 1;
-            }
         });
     });
 }
@@ -504,15 +509,13 @@ fn wire_nodedb_delete(b: &mut Bencher) {
     WIRE_NDB.with(|cell| {
         let mut conn = cell.borrow_mut();
         let conn = conn.as_mut().unwrap();
-        static mut I: u32 = 0;
+        static I: AtomicU32 = AtomicU32::new(0);
         b.iter(|| {
-            let key = format!("bd:{:05}", unsafe { I });
+            let idx = I.fetch_add(1, Ordering::Relaxed);
+            let key = format!("bd:{idx:05}");
             let _: redis::RedisResult<()> = redis::cmd("SET").arg(&key).arg("v").query(conn);
             let r: redis::RedisResult<i64> = redis::cmd("DEL").arg(&key).query(conn);
             let _ = black_box(r);
-            unsafe {
-                I += 1;
-            }
         });
     });
 }
@@ -525,15 +528,13 @@ fn wire_redis_delete(b: &mut Bencher) {
     WIRE_REDIS.with(|cell| {
         let mut conn = cell.borrow_mut();
         let conn = conn.as_mut().unwrap();
-        static mut I: u32 = 0;
+        static I: AtomicU32 = AtomicU32::new(0);
         b.iter(|| {
-            let key = format!("rd:{:05}", unsafe { I });
+            let idx = I.fetch_add(1, Ordering::Relaxed);
+            let key = format!("rd:{idx:05}");
             let _: redis::RedisResult<()> = redis::cmd("SET").arg(&key).arg("v").query(conn);
             let r: redis::RedisResult<i64> = redis::cmd("DEL").arg(&key).query(conn);
             let _ = black_box(r);
-            unsafe {
-                I += 1;
-            }
         });
     });
 }
@@ -648,5 +649,10 @@ struct WireDelVsRedis;
 fn main() {
     let _server = nodedb_bench::server::ManagedServer::spawn_resp(6381);
 
-    fluxbench::run().unwrap();
+    let res = fluxbench::run();
+    drop(_server);
+    if let Err(e) = res {
+        eprintln!("Error: {e}");
+        std::process::exit(1);
+    }
 }

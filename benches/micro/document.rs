@@ -8,6 +8,7 @@
 
 use std::cell::RefCell;
 use std::hint::black_box;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use fluxbench::flux;
 use fluxbench::prelude::*;
@@ -256,9 +257,9 @@ fn sqlite_doc_insert(b: &mut Bencher) {
             .conn
             .prepare_cached("INSERT OR REPLACE INTO docs(id,data) VALUES(?1,?2)")
             .unwrap();
-        static mut I: usize = 0;
+        static I: AtomicUsize = AtomicUsize::new(0);
         b.iter(|| {
-            let idx = unsafe { I } % 10_000;
+            let idx = I.fetch_add(1, Ordering::Relaxed) % 10_000;
             let id = &s.ids[idx];
             let json = serde_json::json!({
                 "name": format!("User {idx}"),
@@ -267,7 +268,6 @@ fn sqlite_doc_insert(b: &mut Bencher) {
                 "bio": "x".repeat(64),
             });
             let _ = black_box(stmt.execute(rusqlite::params![id, json.to_string()]));
-            unsafe { I += 1 };
         });
     });
 }
@@ -309,14 +309,13 @@ fn sqlite_doc_get(b: &mut Bencher) {
             .conn
             .prepare_cached("SELECT data FROM docs WHERE id=?1")
             .unwrap();
-        static mut I: usize = 0;
+        static I: AtomicUsize = AtomicUsize::new(0);
         b.iter(|| {
-            let idx = unsafe { I } % 10_000;
+            let idx = I.fetch_add(1, Ordering::Relaxed) % 10_000;
             let id = &s.ids[idx];
             let r: rusqlite::Result<String> =
                 stmt.query_row(rusqlite::params![id], |row| row.get(0));
             let _ = black_box(r);
-            unsafe { I += 1 };
         });
     });
 }
@@ -334,7 +333,7 @@ fn origin_doc_query(b: &mut Bencher) {
             let idx = s.i % 10_000;
             let email = format!("user{idx}@example.com");
             let engine = s.engine();
-            let _ = black_box(engine.index_lookup("users", "email", &email, false));
+            let _ = black_box(engine.index_lookup("users", "email", &email, None));
             s.i += 1;
         });
     });
@@ -348,14 +347,13 @@ fn sqlite_doc_query(b: &mut Bencher) {
             .conn
             .prepare_cached("SELECT id FROM docs WHERE json_extract(data,'$.email')=?1")
             .unwrap();
-        static mut I: usize = 0;
+        static I: AtomicUsize = AtomicUsize::new(0);
         b.iter(|| {
-            let idx = unsafe { I } % 10_000;
+            let idx = I.fetch_add(1, Ordering::Relaxed) % 10_000;
             let email = format!("user{idx}@example.com");
             let r: rusqlite::Result<String> =
                 stmt.query_row(rusqlite::params![email], |row| row.get(0));
             let _ = black_box(r);
-            unsafe { I += 1 };
         });
     });
 }
@@ -427,9 +425,9 @@ fn sqlite_doc_delete(b: &mut Bencher) {
             .conn
             .prepare_cached("INSERT OR REPLACE INTO docs(id,data) VALUES(?1,?2)")
             .unwrap();
-        static mut I: usize = 0;
+        static I: AtomicUsize = AtomicUsize::new(0);
         b.iter(|| {
-            let idx = unsafe { I } % 10_000;
+            let idx = I.fetch_add(1, Ordering::Relaxed) % 10_000;
             let id = &s.ids[idx];
             let _ = del.execute(rusqlite::params![id]);
             let json = serde_json::json!({
@@ -439,7 +437,6 @@ fn sqlite_doc_delete(b: &mut Bencher) {
                 "bio": "x".repeat(64),
             });
             let _ = ins.execute(rusqlite::params![id, json.to_string()]);
-            unsafe { I += 1 };
         });
     });
 }
@@ -491,5 +488,8 @@ struct DocQueryOriginVsSqlite;
 // ===========================================================================
 
 fn main() {
-    fluxbench::run().unwrap();
+    if let Err(e) = fluxbench::run() {
+        eprintln!("Error: {e}");
+        std::process::exit(1);
+    }
 }

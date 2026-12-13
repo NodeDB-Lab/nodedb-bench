@@ -1,4 +1,4 @@
-#![allow(dead_code, unsafe_code)]
+#![allow(dead_code)]
 //! Product catalog benchmarks: Origin Document vs SQLite JSON.
 //!
 //! Simulates an e-commerce catalog workload: read-heavy with
@@ -10,6 +10,7 @@
 
 use std::cell::RefCell;
 use std::hint::black_box;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use fluxbench::flux;
 use fluxbench::prelude::*;
@@ -110,7 +111,7 @@ impl OriginCatalog {
     fn do_browse(&mut self) {
         let cat = CATEGORIES[self.rng.random_range(0..CATEGORIES.len())];
         let engine = self.engine();
-        let _ = black_box(engine.index_lookup("products", "category", cat, false));
+        let _ = black_box(engine.index_lookup("products", "category", cat, None));
     }
 
     fn do_update(&mut self) {
@@ -137,9 +138,6 @@ impl OriginCatalog {
 struct SqliteCatalog {
     conn: rusqlite::Connection,
     ids: Vec<String>,
-    zipf: ScrambledZipfian,
-    rng: rand::rngs::ThreadRng,
-    insert_counter: u64,
 }
 
 impl SqliteCatalog {
@@ -171,13 +169,7 @@ impl SqliteCatalog {
             tx.commit().unwrap();
         }
 
-        Self {
-            conn,
-            ids,
-            zipf: ScrambledZipfian::new(PRODUCT_COUNT, ZIPFIAN_SKEW),
-            rng: rand::rng(),
-            insert_counter: PRODUCT_COUNT,
-        }
+        Self { conn, ids }
     }
 }
 
@@ -220,15 +212,14 @@ fn catalog_read_sqlite(b: &mut Bencher) {
             .conn
             .prepare_cached("SELECT data FROM products WHERE id=?1")
             .unwrap();
-        static mut I: usize = 0;
+        static I: AtomicUsize = AtomicUsize::new(0);
         b.iter(|| {
             for _ in 0..OPS_PER_ITER {
-                let idx = unsafe { I } % s.ids.len();
+                let idx = I.fetch_add(1, Ordering::Relaxed) % s.ids.len();
                 let id = &s.ids[idx];
                 let r: rusqlite::Result<String> =
                     stmt.query_row(rusqlite::params![id], |row| row.get(0));
                 let _ = black_box(r);
-                unsafe { I += 1 };
             }
         });
     });
@@ -278,15 +269,14 @@ fn catalog_browse_sqlite(b: &mut Bencher) {
             .conn
             .prepare_cached("INSERT OR REPLACE INTO products(id,data) VALUES(?1,?2)")
             .unwrap();
-        static mut CTR: u64 = 100_000;
+        static CTR: AtomicU64 = AtomicU64::new(100_000);
         b.iter(|| {
             for i in 0..OPS_PER_ITER {
                 if i % 20 == 0 {
-                    let ctr = unsafe { CTR };
+                    let ctr = CTR.fetch_add(1, Ordering::Relaxed);
                     let id = format!("prod:{ctr:06}");
                     let doc = datagen::catalog_document(ctr);
                     let _ = insert_stmt.execute(rusqlite::params![id, doc.to_string()]);
-                    unsafe { CTR += 1 };
                 } else {
                     let cat = CATEGORIES[i % CATEGORIES.len()];
                     let rows = browse_stmt
@@ -346,11 +336,11 @@ fn catalog_mixed_sqlite(b: &mut Bencher) {
             .conn
             .prepare_cached("INSERT OR REPLACE INTO products(id,data) VALUES(?1,?2)")
             .unwrap();
-        static mut I: usize = 0;
-        static mut CTR: u64 = 200_000;
+        static I: AtomicUsize = AtomicUsize::new(0);
+        static CTR: AtomicU64 = AtomicU64::new(200_000);
         b.iter(|| {
             for _ in 0..OPS_PER_ITER {
-                let idx = unsafe { I };
+                let idx = I.fetch_add(1, Ordering::Relaxed);
                 let bucket = idx % 10;
                 if bucket < 7 {
                     // Read.
@@ -361,17 +351,15 @@ fn catalog_mixed_sqlite(b: &mut Bencher) {
                 } else if bucket < 9 {
                     // Update.
                     let id = &s.ids[idx % s.ids.len()];
-                    let doc = datagen::catalog_document(unsafe { CTR });
+                    let doc = datagen::catalog_document(CTR.load(Ordering::Relaxed));
                     let _ = upsert_stmt.execute(rusqlite::params![id, doc.to_string()]);
                 } else {
                     // Insert.
-                    let ctr = unsafe { CTR };
+                    let ctr = CTR.fetch_add(1, Ordering::Relaxed);
                     let id = format!("prod:{ctr:06}");
                     let doc = datagen::catalog_document(ctr);
                     let _ = upsert_stmt.execute(rusqlite::params![id, doc.to_string()]);
-                    unsafe { CTR += 1 };
                 }
-                unsafe { I += 1 };
             }
         });
     });
@@ -424,5 +412,8 @@ struct CatalogMixedSpeedup;
 
 fn main() {
     eprintln!("Catalog benchmarks: {PRODUCT_COUNT} products, {OPS_PER_ITER} ops/iter");
-    fluxbench::run().unwrap();
+    if let Err(e) = fluxbench::run() {
+        eprintln!("Error: {e}");
+        std::process::exit(1);
+    }
 }

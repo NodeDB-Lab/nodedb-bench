@@ -1,4 +1,4 @@
-#![allow(dead_code, unsafe_code)]
+#![allow(dead_code)]
 //! Batch insert benchmarks: Origin vs Lite vs SQLite.
 //!
 //! Measures throughput of inserting 1,000 documents/records in a single
@@ -105,7 +105,23 @@ fn origin_batch_insert(b: &mut Bencher) {
                     (key, value.as_slice())
                 })
                 .collect();
-            let _ = black_box(s.sparse.batch_put(DATABASE_ID, TENANT_ID, "b", &docs));
+            let txn = s.sparse.begin_write().unwrap();
+            for (i, (key, body)) in docs.iter().enumerate() {
+                let _ = s.sparse.versioned_put_in_txn(
+                    &txn,
+                    nodedb::engine::sparse::btree_versioned::VersionedPut {
+                        database_id: DATABASE_ID,
+                        tenant: TENANT_ID,
+                        coll: "b",
+                        doc_id: key,
+                        sys_from: (base + i + 1) as i64,
+                        valid_from_ms: i64::MIN,
+                        valid_until_ms: i64::MAX,
+                        body,
+                    },
+                );
+            }
+            let _ = black_box(txn.commit());
             s.round += 1;
         });
     });
@@ -291,5 +307,8 @@ struct BatchDocLiteVsSqlite;
 // ===========================================================================
 
 fn main() {
-    fluxbench::run().unwrap();
+    if let Err(e) = fluxbench::run() {
+        eprintln!("Error: {e}");
+        std::process::exit(1);
+    }
 }

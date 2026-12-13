@@ -28,15 +28,15 @@ impl GraphFixture {
     /// [`create_graph_collection`] explicitly during setup.
     ///
     /// Connection parameters mirror what the NodeDB integration tests use:
-    /// `user=nodedb dbname=nodedb` (the defaults the server ships with).
+    /// `user=nodedb dbname=default` (the defaults the server ships with).
     pub fn connect(pgwire_port: u16, collection: &str) -> Self {
         let rt = Runtime::new().expect("tokio runtime");
         // connect_timeout bounds a hung handshake.
         // Password is BENCH_PASSWORD — must match `NODEDB_SUPERUSER_PASSWORD`
-        // set by `ManagedServer::spawn_pgwire`. user/dbname=nodedb are the
-        // superuser defaults the binary bootstraps on a fresh data dir.
+        // set by `ManagedServer::spawn_pgwire`. user=nodedb and dbname=default
+        // are the defaults the binary bootstraps on a fresh data dir.
         let conn_str = format!(
-            "host=127.0.0.1 port={pgwire_port} user=nodedb password={BENCH_PASSWORD} dbname=nodedb connect_timeout=10"
+            "host=127.0.0.1 port={pgwire_port} user=nodedb password={BENCH_PASSWORD} dbname=default connect_timeout=10"
         );
         let (client, connection) = rt
             .block_on(tokio_postgres::connect(&conn_str, NoTls))
@@ -47,7 +47,7 @@ impl GraphFixture {
                     chain.push_str(&format!("\n  caused by: {s}"));
                     src = s.source();
                 }
-                panic!("pgwire connect to :{pgwire_port} (user=nodedb db=nodedb): {chain}");
+                panic!("pgwire connect to :{pgwire_port} (user=nodedb db=default): {chain}");
             });
 
         // Drive the connection in the background on the same runtime.

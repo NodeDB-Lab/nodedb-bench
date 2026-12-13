@@ -2,18 +2,21 @@
 name = "nodedb-bench"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.96"
 publish = false
+license = "Apache-2.0"
+repository = "https://github.com/NodeDB-Lab/nodedb-bench"
+readme = "README.md"
 description = "Performance benchmarks for NodeDB against itself and competing databases"
 
 [dependencies]
-nodedb = "0.3"
-nodedb-lite = { version = "0.1", optional = true }
-nodedb-types = "0.3"
-nodedb-query = "0.3"
-nodedb-client = "0.3"
-nodedb-array = "0.3"
-nodedb-vector = "0.3"
+nodedb = "0.7.0"
+nodedb-lite = { version = "0.2", optional = true }
+nodedb-types = "0.7.0"
+nodedb-query = "0.7.0"
+nodedb-client = "0.7.0"
+nodedb-array = "0.7.0"
+nodedb-vector = "0.7.0"
 fluxbench = "0.1"
 rand = "0.9"
 redis = { version = "1.1", features = ["tokio-comp"] }
@@ -125,11 +128,4 @@ harness = false
 [lib]
 name = "nodedb_bench"
 path = "src/lib.rs"
-
-# zerompk is patched here (and not only in .cargo/config.toml) because git
-# patches in config.toml are not consistently honored by cargo's resolver
-# for transitive deps — `[patch.crates-io]` in Cargo.toml is what actually
-# applies. Same git rev as the nodedb workspace pins.
-[patch.crates-io]
-zerompk = { git = "https://github.com/farhan-syah/zerompk", rev = "1dd71a0de6b6c99f2c2dbbc69106bb87b1e2cdcb" }
-zerompk_derive = { git = "https://github.com/farhan-syah/zerompk", rev = "1dd71a0de6b6c99f2c2dbbc69106bb87b1e2cdcb" }
+bench = false

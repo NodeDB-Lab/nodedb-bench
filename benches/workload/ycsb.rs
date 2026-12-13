@@ -1,4 +1,4 @@
-#![allow(dead_code, unsafe_code)]
+#![allow(dead_code)]
 //! YCSB workload benchmarks: Origin KV vs Lite KV vs SQLite.
 //!
 //! Implements the six standard YCSB workloads (A-F) with Zipfian
@@ -10,6 +10,7 @@
 
 use std::cell::RefCell;
 use std::hint::black_box;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use fluxbench::flux;
 use fluxbench::prelude::*;
@@ -264,7 +265,6 @@ struct SqliteState {
     conn: rusqlite::Connection,
     zipf: ScrambledZipfian,
     rng: rand::rngs::ThreadRng,
-    insert_counter: u64,
 }
 
 impl SqliteState {
@@ -295,7 +295,6 @@ impl SqliteState {
             conn,
             zipf: ScrambledZipfian::new(RECORD_COUNT, ZIPFIAN_SKEW),
             rng: rand::rng(),
-            insert_counter: RECORD_COUNT,
         }
     }
 
@@ -433,16 +432,15 @@ fn ycsb_a_lite(b: &mut Bencher) {
 fn ycsb_a_sqlite(b: &mut Bencher) {
     SQLITE.with(|cell| {
         let s = cell.borrow();
-        static mut CTR: u64 = 0;
+        static CTR: AtomicU64 = AtomicU64::new(0);
         b.iter(|| {
             for _ in 0..OPS_PER_ITER {
-                let ctr = unsafe { CTR };
-                if ctr % 2 == 0 {
+                let ctr = CTR.fetch_add(1, Ordering::Relaxed);
+                if ctr.is_multiple_of(2) {
                     s.do_read();
                 } else {
                     s.do_update(ctr);
                 }
-                unsafe { CTR += 1 };
             }
         });
     });
@@ -503,16 +501,15 @@ fn ycsb_b_lite(b: &mut Bencher) {
 fn ycsb_b_sqlite(b: &mut Bencher) {
     SQLITE.with(|cell| {
         let s = cell.borrow();
-        static mut CTR: u64 = 0;
+        static CTR: AtomicU64 = AtomicU64::new(0);
         b.iter(|| {
             for _ in 0..OPS_PER_ITER {
-                let ctr = unsafe { CTR };
-                if ctr % 20 != 0 {
+                let ctr = CTR.fetch_add(1, Ordering::Relaxed);
+                if !ctr.is_multiple_of(20) {
                     s.do_read();
                 } else {
                     s.do_update(ctr);
                 }
-                unsafe { CTR += 1 };
             }
         });
     });
@@ -628,16 +625,15 @@ fn ycsb_d_lite(b: &mut Bencher) {
 fn ycsb_d_sqlite(b: &mut Bencher) {
     SQLITE.with(|cell| {
         let s = cell.borrow();
-        static mut CTR: u64 = 200_000;
+        static CTR: AtomicU64 = AtomicU64::new(200_000);
         b.iter(|| {
             for _ in 0..OPS_PER_ITER {
-                let ctr = unsafe { CTR };
-                if ctr % 20 != 0 {
+                let ctr = CTR.fetch_add(1, Ordering::Relaxed);
+                if !ctr.is_multiple_of(20) {
                     s.do_read();
                 } else {
                     s.do_insert(ctr);
                 }
-                unsafe { CTR += 1 };
             }
         });
     });
@@ -698,16 +694,15 @@ fn ycsb_e_lite(b: &mut Bencher) {
 fn ycsb_e_sqlite(b: &mut Bencher) {
     SQLITE.with(|cell| {
         let s = cell.borrow();
-        static mut CTR: u64 = 300_000;
+        static CTR: AtomicU64 = AtomicU64::new(300_000);
         b.iter(|| {
             for _ in 0..OPS_PER_ITER {
-                let ctr = unsafe { CTR };
-                if ctr % 20 != 0 {
+                let ctr = CTR.fetch_add(1, Ordering::Relaxed);
+                if !ctr.is_multiple_of(20) {
                     s.do_scan();
                 } else {
                     s.do_insert(ctr);
                 }
-                unsafe { CTR += 1 };
             }
         });
     });
@@ -768,16 +763,15 @@ fn ycsb_f_lite(b: &mut Bencher) {
 fn ycsb_f_sqlite(b: &mut Bencher) {
     SQLITE.with(|cell| {
         let s = cell.borrow();
-        static mut CTR: u64 = 400_000;
+        static CTR: AtomicU64 = AtomicU64::new(400_000);
         b.iter(|| {
             for _ in 0..OPS_PER_ITER {
-                let ctr = unsafe { CTR };
-                if ctr % 2 == 0 {
+                let ctr = CTR.fetch_add(1, Ordering::Relaxed);
+                if ctr.is_multiple_of(2) {
                     s.do_read();
                 } else {
                     s.do_rmw(ctr);
                 }
-                unsafe { CTR += 1 };
             }
         });
     });
@@ -877,5 +871,8 @@ fn main() {
     eprintln!(
         "YCSB workload benchmarks: {RECORD_COUNT} records, {VALUE_SIZE}B values, {OPS_PER_ITER} ops/iter"
     );
-    fluxbench::run().unwrap();
+    if let Err(e) = fluxbench::run() {
+        eprintln!("Error: {e}");
+        std::process::exit(1);
+    }
 }

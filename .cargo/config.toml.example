@@ -1,0 +1,27 @@
+# Copy to .cargo/config.toml to override crates.io deps with sibling checkouts.
+[patch.crates-io]
+nodedb = { path = "../nodedb/nodedb" }
+nodedb-lite = { path = "../nodedb-lite/nodedb-lite" }
+nodedb-types = { path = "../nodedb/nodedb-types" }
+nodedb-srid = { path = "../nodedb/nodedb-srid" }
+nodedb-crs = { path = "../nodedb/nodedb-crs" }
+nodedb-bridge = { path = "../nodedb/nodedb-bridge" }
+nodedb-wal = { path = "../nodedb/nodedb-wal" }
+nodedb-mem = { path = "../nodedb/nodedb-mem" }
+nodedb-crdt = { path = "../nodedb/nodedb-crdt" }
+nodedb-query = { path = "../nodedb/nodedb-query" }
+nodedb-codec = { path = "../nodedb/nodedb-codec" }
+nodedb-graph = { path = "../nodedb/nodedb-graph" }
+nodedb-vector = { path = "../nodedb/nodedb-vector" }
+nodedb-spatial = { path = "../nodedb/nodedb-spatial" }
+nodedb-strict = { path = "../nodedb/nodedb-strict" }
+nodedb-columnar = { path = "../nodedb/nodedb-columnar" }
+nodedb-raft = { path = "../nodedb/nodedb-raft" }
+nodedb-cluster = { path = "../nodedb/nodedb-cluster" }
+nodedb-sql = { path = "../nodedb/nodedb-sql" }
+nodedb-fts = { path = "../nodedb/nodedb-fts" }
+nodedb-client = { path = "../nodedb/nodedb-client" }
+nodedb-array = { path = "../nodedb/nodedb-array" }
+nodedb-raster = { path = "../nodedb/nodedb-raster" }
+nodedb-raster-load = { path = "../nodedb/nodedb-raster-load" }
+nodedb-physical = { path = "../nodedb/nodedb-physical" }
