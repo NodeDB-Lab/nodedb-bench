@@ -39,7 +39,7 @@ impl LiteVec384 {
 }
 
 struct LiteVecSearch32 {
-    rt: tokio::runtime::Runtime,
+    _rt: tokio::runtime::Runtime,
     db: std::sync::Arc<nodedb_lite::NodeDbLite<nodedb_lite::PagedbStorageMem>>,
     query: Vec<f32>,
 }
@@ -64,7 +64,7 @@ impl LiteVecSearch32 {
             .collect();
         rt.block_on(db.batch_vector_insert("vecs", &refs)).unwrap();
         let query: Vec<f32> = (0..dim).map(|d| (d as f32) * 0.01).collect();
-        Self { rt, db, query }
+        Self { _rt: rt, db, query }
     }
 }
 

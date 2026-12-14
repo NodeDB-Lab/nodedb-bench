@@ -10,7 +10,7 @@ readme = "README.md"
 description = "Performance benchmarks for NodeDB against itself and competing databases"
 
 [dependencies]
-nodedb = "0.7.0"
+nodedb = { version = "0.7.0", optional = true }
 nodedb-lite = { version = "0.2", optional = true }
 nodedb-types = "0.7.0"
 nodedb-query = "0.7.0"
@@ -29,11 +29,12 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [features]
-# `lite` pulls the embedded nodedb-lite engine. It is gated because nodedb-lite
-# tracks its own repo's API and may lag the local workspace; benches that don't
-# use it (e.g. the Origin wire graph benches) build without it. Lite benches
-# declare `required-features = ["lite"]` and are skipped unless this is enabled.
+# `origin` pulls the full `nodedb` server crate (engine-level KV/Document/Sparse
+# benches); keeping it optional lets micro and wire benches build without
+# compiling the full server dependency graph.
+# `lite` pulls the embedded `nodedb-lite` engine.
 default = []
+origin = ["dep:nodedb"]
 lite = ["dep:nodedb-lite"]
 
 # ── Micro benchmarks ──
@@ -42,19 +43,19 @@ lite = ["dep:nodedb-lite"]
 name = "micro_kv"
 path = "benches/micro/kv.rs"
 harness = false
-required-features = ["lite"]
+required-features = ["origin", "lite"]
 
 [[bench]]
 name = "micro_document"
 path = "benches/micro/document.rs"
 harness = false
-required-features = ["lite"]
+required-features = ["origin", "lite"]
 
 [[bench]]
 name = "micro_batch"
 path = "benches/micro/batch.rs"
 harness = false
-required-features = ["lite"]
+required-features = ["origin", "lite"]
 
 [[bench]]
 name = "micro_field_index"
@@ -89,17 +90,20 @@ harness = false
 name = "workload_ycsb"
 path = "benches/workload/ycsb.rs"
 harness = false
-required-features = ["lite"]
+required-features = ["origin", "lite"]
 
 [[bench]]
 name = "workload_catalog"
 path = "benches/workload/catalog.rs"
 harness = false
+required-features = ["origin"]
 
 [[bench]]
 name = "workload_ingest"
 path = "benches/workload/ingest.rs"
 harness = false
+required-features = ["origin"]
+
 
 [[bench]]
 name = "workload_lite_cold_start"

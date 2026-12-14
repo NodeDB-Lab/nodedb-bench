@@ -301,11 +301,13 @@ fn origin_doc_set(b: &mut Bencher) {
         let mut s = cell.borrow_mut();
         let value = [0u8; 64];
         b.iter(|| {
-            let key = &s.keys[s.i % 10_000];
             s.sys_from += 1;
+            let sys_from = s.sys_from;
+            let idx = s.i % 10_000;
+            let key = &s.keys[idx];
             let _ = s
                 .sparse
-                .put(DATABASE_ID, TENANT_ID, "b", key, &value, s.sys_from);
+                .put(DATABASE_ID, TENANT_ID, "b", key, &value, sys_from);
             s.i += 1;
         });
     });
@@ -339,15 +341,16 @@ fn origin_doc_delete(b: &mut Bencher) {
         let mut s = cell.borrow_mut();
         let value = [0u8; 64];
         b.iter(|| {
-            let key = &s.keys[s.i % 10_000];
             s.sys_from += 1;
+            let del_ts = s.sys_from;
+            s.sys_from += 1;
+            let put_ts = s.sys_from;
+            let idx = s.i % 10_000;
+            let key = &s.keys[idx];
+            let _ = s.sparse.delete(DATABASE_ID, TENANT_ID, "b", key, del_ts);
             let _ = s
                 .sparse
-                .delete(DATABASE_ID, TENANT_ID, "b", key, s.sys_from);
-            s.sys_from += 1;
-            let _ = s
-                .sparse
-                .put(DATABASE_ID, TENANT_ID, "b", key, &value, s.sys_from);
+                .put(DATABASE_ID, TENANT_ID, "b", key, &value, put_ts);
             s.i += 1;
         });
     });

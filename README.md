@@ -10,9 +10,9 @@ Fifteen benchmarks cover micro-operations, application workloads, and graph quer
 
 | Target | Path | Scope | Requirements |
 | --- | --- | --- | --- |
-| `micro_kv` | `benches/micro/kv.rs` | Origin KV, Lite KV, Origin Document, SQLite, NodeDB RESP, Redis | `lite`, `NODEDB_BIN`, Redis on `:6379` |
-| `micro_document` | `benches/micro/document.rs` | Origin Document, Lite Document, SQLite JSON1 | `lite` |
-| `micro_batch` | `benches/micro/batch.rs` | 1,000-row batch insert on Origin, Lite, SQLite | `lite` |
+| `micro_kv` | `benches/micro/kv.rs` | Origin KV, Lite KV, Origin Document, SQLite, NodeDB RESP, Redis | `origin`, `lite`, `NODEDB_BIN`, Redis on `:6379` |
+| `micro_document` | `benches/micro/document.rs` | Origin Document, Lite Document, SQLite JSON1 | `origin`, `lite` |
+| `micro_batch` | `benches/micro/batch.rs` | 1,000-row batch insert on Origin, Lite, SQLite | `origin`, `lite` |
 | `micro_field_index` | `benches/micro/field_index.rs` | `FieldIndex` and sidecar lookup vs sequential scan | — |
 | `micro_lite_vector` | `benches/micro/lite_vector.rs` | Lite HNSW build (1k × 384d) and search (1k × 32d) | `lite` |
 | `micro_distance` | `benches/micro/distance.rs` | Typed SIMD distance kernels (`F32`, `F16`, `BF16`) | — |
@@ -23,9 +23,9 @@ Fifteen benchmarks cover micro-operations, application workloads, and graph quer
 
 | Target | Path | Scope | Requirements |
 | --- | --- | --- | --- |
-| `workload_ycsb` | `benches/workload/ycsb.rs` | YCSB A–F over 100k Zipfian records | `lite` |
-| `workload_catalog` | `benches/workload/catalog.rs` | 50k-product point reads, category browse, mixed CRUD | — |
-| `workload_ingest` | `benches/workload/ingest.rs` | Sequential, batched, and mixed tail-read ingest | — |
+| `workload_ycsb` | `benches/workload/ycsb.rs` | YCSB A–F over 100k Zipfian records | `origin`, `lite` |
+| `workload_catalog` | `benches/workload/catalog.rs` | 50k-product point reads, category browse, mixed CRUD | `origin` |
+| `workload_ingest` | `benches/workload/ingest.rs` | Sequential, batched, and mixed tail-read ingest | `origin` |
 | `workload_lite_cold_start` | `benches/workload/lite_cold_start.rs` | Reopen `NodeDbLite` with 1k vectors and 10k edges | `lite` |
 | `workload_array_genomics` | `benches/workload/array_genomics.rs` | VCF-shape sparse array slice and coord lookup vs document | `lite` |
 
@@ -67,13 +67,19 @@ Run a single benchmark target:
 cargo bench --bench micro_distance
 ```
 
-Run a target that requires the `lite` feature:
+Run an in-process Origin engine target (`origin` feature):
 
 ```sh
-cargo bench --bench micro_kv --features lite
+cargo bench --bench workload_catalog --features origin
 ```
 
-Run all benchmarks including `lite` targets:
+Run a target that requires both `origin` and `lite` features:
+
+```sh
+cargo bench --bench micro_kv --features origin,lite
+```
+
+Run all benchmarks including `origin` and `lite` targets:
 
 ```sh
 cargo bench --all-features
@@ -103,6 +109,7 @@ cargo bench --bench micro_distance -- --baseline target/fluxbench/baseline.json
 | Flag | Purpose |
 | --- | --- |
 | `--bench <name>` | Select one `[[bench]]` target |
+| `--features origin` | Enable in-process `nodedb` Origin engine targets |
 | `--features lite` | Enable `nodedb-lite` targets |
 | `--format <fmt>` | Set output format (`human`, `json`, `csv`, `html`, `github-summary`) |
 | `--output <path>` | Write formatted report to file |

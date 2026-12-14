@@ -18,7 +18,7 @@ use nodedb_types::id::NodeId;
 
 struct LiteGraph10k {
     rt: tokio::runtime::Runtime,
-    db: std::sync::Arc<nodedb_lite::NodeDbLite<nodedb_lite::PagedbStorageMem>>,
+    _db: std::sync::Arc<nodedb_lite::NodeDbLite<nodedb_lite::PagedbStorageMem>>,
     edges: Vec<(String, String, &'static str)>,
 }
 
@@ -38,12 +38,12 @@ impl LiteGraph10k {
                 edges.push((format!("n{i}"), format!("n{dst}"), "E"));
             }
         }
-        Self { rt, db, edges }
+        Self { rt, _db: db, edges }
     }
 }
 
 struct LiteGraphBfs10k {
-    rt: tokio::runtime::Runtime,
+    _rt: tokio::runtime::Runtime,
     db: std::sync::Arc<nodedb_lite::NodeDbLite<nodedb_lite::PagedbStorageMem>>,
     start: NodeId,
 }
@@ -77,7 +77,7 @@ impl LiteGraphBfs10k {
             .unwrap();
         db.compact_graph().unwrap();
         Self {
-            rt,
+            _rt: rt,
             db,
             start: NodeId::try_new("n0").unwrap(),
         }
